@@ -1,0 +1,15 @@
+{
+  "name": "cold-chain-alert-service",
+  "version": "1.0.0",
+  "description": "冷链承运商后端告警服务 - 胎压冷机联动告警",
+  "main": "src/app.js",
+  "scripts": {
+    "start": "node src/app.js",
+    "dev": "node --watch src/app.js",
+    "test": "node test/alert-flow.test.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "uuid": "^9.0.0"
+  }
+}
