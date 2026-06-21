@@ -80,33 +80,69 @@ class WebhookController {
       return res.status(404).json({ error: 'carrier_not_found' });
     }
 
-    let failures;
-    if (status === 'all') {
-      failures = eventPushService.getPushFailures(carrierId);
-    } else {
-      failures = store.getPendingPushFailures(carrierId);
+    const validStatuses = ['pending_retry', 'retried_success', 'retried_exhausted', 'cancelled', 'all'];
+    let filterStatus = null;
+
+    if (status && status !== 'all') {
+      if (!validStatuses.includes(status)) {
+        return res.status(400).json({
+          error: 'invalid_status',
+          message: `无效的状态值，可选值: ${validStatuses.join(', ')}`
+        });
+      }
+      filterStatus = status;
     }
+
+    const failures = eventPushService.getPushFailures(carrierId, filterStatus);
+
+    const stats = {
+      pending_retry: failures.filter(f => f.status === 'pending_retry').length,
+      retried_success: failures.filter(f => f.status === 'retried_success').length,
+      retried_exhausted: failures.filter(f => f.status === 'retried_exhausted').length,
+      cancelled: failures.filter(f => f.status === 'cancelled').length
+    };
 
     res.json({
       carrierId,
+      status: filterStatus || 'all',
       count: failures.length,
+      stats,
       failures
     });
   }
 
-  retryFailure(req, res) {
-    const { failureId } = req.params;
-    const result = eventPushService.triggerManualRetry(failureId);
+  async retryFailure(req, res, next) {
+    try {
+      const { failureId } = req.params;
+      const result = await eventPushService.triggerManualRetry(failureId);
 
-    if (!result) {
-      return res.status(404).json({ error: 'failure_not_found' });
+      if (result.error === 'not_found') {
+        return res.status(404).json({ error: 'failure_not_found', message: result.message });
+      }
+
+      if (result.status === 'success' || result.status === 'already_success') {
+        return res.json({
+          success: true,
+          status: result.status,
+          message: result.message,
+          statusCode: result.statusCode,
+          response: result.response,
+          failure: result.failure
+        });
+      }
+
+      res.status(200).json({
+        success: false,
+        status: result.status,
+        message: result.message,
+        error: result.error,
+        statusCode: result.statusCode,
+        nextRetryAt: result.nextRetryAt,
+        failure: result.failure
+      });
+    } catch (e) {
+      next(e);
     }
-
-    res.json({
-      success: true,
-      message: '已触发手动重试',
-      failure: result
-    });
   }
 
   _validateWebhook(config) {

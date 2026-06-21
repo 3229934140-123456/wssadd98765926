@@ -29,7 +29,7 @@
       "shipperNotify": true,
       "repeatIntervalMinutes": 15
     },
-    "createdAt": "2026-06-21T02:55:35.147Z"
+    "createdAt": "2026-06-21T03:06:39.347Z"
   },
   {
     "id": "rule_carrier_001_68ft",
@@ -63,6 +63,6 @@
       "shipperNotify": true,
       "repeatIntervalMinutes": 10
     },
-    "createdAt": "2026-06-21T02:55:35.147Z"
+    "createdAt": "2026-06-21T03:06:39.347Z"
   }
 ]

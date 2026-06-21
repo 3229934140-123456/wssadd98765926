@@ -44,7 +44,7 @@ class MemoryStore {
           for (const item of data) {
             map.set(item.id, item);
           }
-          return true;
+          return data.length > 0;
         } catch (e) {
           console.error(`[Store] 加载 ${filename} 失败:`, e.message);
         }
@@ -52,20 +52,23 @@ class MemoryStore {
       return false;
     };
 
-    const hasData = loadMap(this.carriers, PERSISTENT_FILES.carriers)
-      || loadMap(this.vehicles, PERSISTENT_FILES.vehicles)
-      || loadMap(this.alertRules, PERSISTENT_FILES.alertRules)
-      || loadMap(this.alerts, PERSISTENT_FILES.alerts)
-      || loadMap(this.acknowledgments, PERSISTENT_FILES.acknowledgments)
-      || loadMap(this.pushFailures, PERSISTENT_FILES.pushFailures)
-      || loadMap(this.webhookConfigs, PERSISTENT_FILES.webhookConfigs);
+    const hasCarriers = loadMap(this.carriers, PERSISTENT_FILES.carriers);
+    const hasVehicles = loadMap(this.vehicles, PERSISTENT_FILES.vehicles);
+    const hasAlertRules = loadMap(this.alertRules, PERSISTENT_FILES.alertRules);
+    const hasAlerts = loadMap(this.alerts, PERSISTENT_FILES.alerts);
+    const hasAcknowledgments = loadMap(this.acknowledgments, PERSISTENT_FILES.acknowledgments);
+    const hasPushFailures = loadMap(this.pushFailures, PERSISTENT_FILES.pushFailures);
+    const hasWebhookConfigs = loadMap(this.webhookConfigs, PERSISTENT_FILES.webhookConfigs);
+
+    const hasData = hasCarriers || hasVehicles || hasAlertRules || hasAlerts
+      || hasAcknowledgments || hasPushFailures || hasWebhookConfigs;
 
     if (!hasData) {
       console.log('[Store] 未找到持久化数据，初始化种子数据');
       this._initSeedData();
       this._persistAll();
     } else {
-      console.log(`[Store] 已加载持久化数据: ${this.carriers.size}承运商 ${this.vehicles.size}车辆 ${this.alertRules.size}规则 ${this.alerts.size}告警 ${this.acknowledgments.size}回执`);
+      console.log(`[Store] 已加载持久化数据: ${this.carriers.size}承运商 ${this.vehicles.size}车辆 ${this.alertRules.size}规则 ${this.alerts.size}告警 ${this.acknowledgments.size}回执 ${this.webhookConfigs.size}Webhook`);
     }
   }
 
@@ -478,6 +481,10 @@ class MemoryStore {
     return failure;
   }
 
+  getPushFailure(id) {
+    return this.pushFailures.get(id);
+  }
+
   getPendingPushFailures(carrierId) {
     let failures = Array.from(this.pushFailures.values())
       .filter(f => f.status === 'pending_retry');
@@ -485,6 +492,17 @@ class MemoryStore {
       failures = failures.filter(f => f.carrierId === carrierId);
     }
     return failures.sort((a, b) => new Date(a.nextRetryAt) - new Date(b.nextRetryAt));
+  }
+
+  getAllPushFailures(carrierId, status) {
+    let failures = Array.from(this.pushFailures.values());
+    if (carrierId) {
+      failures = failures.filter(f => f.carrierId === carrierId);
+    }
+    if (status) {
+      failures = failures.filter(f => f.status === status);
+    }
+    return failures.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   }
 
   getPushFailuresByAlert(alertId) {

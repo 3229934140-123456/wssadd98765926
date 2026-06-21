@@ -11,16 +11,50 @@ const CARRIER_ID = 'carrier_001';
 
 let passed = 0;
 let failed = 0;
+let testQueue = [];
 
 function test(name, fn) {
-  try {
-    fn();
-    console.log(`  ✓ ${name}`);
-    passed++;
-  } catch (e) {
-    console.log(`  ✗ ${name}`);
-    console.log(`    错误: ${e.message}`);
-    failed++;
+  testQueue.push({ name, fn, async: fn.constructor.name === 'AsyncFunction' });
+}
+
+async function runTests() {
+  for (const t of testQueue) {
+    try {
+      if (t.async) {
+        await t.fn();
+      } else {
+        t.fn();
+      }
+      console.log(`  ✓ ${t.name}`);
+      passed++;
+    } catch (e) {
+      console.log(`  ✗ ${t.name}`);
+      console.log(`    错误: ${e.message}`);
+      failed++;
+    }
+  }
+
+  console.log('\n' + '='.repeat(60));
+  console.log('测试结果汇总');
+  console.log('='.repeat(60));
+  console.log(`通过: ${passed}`);
+  console.log(`失败: ${failed}`);
+  console.log(`总计: ${passed + failed}`);
+
+  if (failed > 0) {
+    console.log('\n❌ 部分测试失败');
+    process.exit(1);
+  } else {
+    console.log('\n✅ 所有测试通过！');
+    console.log('\n持久化数据文件位置: ' + path.join(__dirname, '../data/'));
+    console.log('  - vehicles.json      车辆信息');
+    console.log('  - carriers.json      承运商信息');
+    console.log('  - alert-rules.json   告警规则');
+    console.log('  - alerts.json        告警记录（含处理人、结果、时间）');
+    console.log('  - acknowledgments.json  回执留痕');
+    console.log('  - push-failures.json 推送失败记录');
+    console.log('  - webhook-configs.json Webhook配置');
+    process.exit(0);
   }
 }
 
@@ -125,6 +159,8 @@ test('服务重启后数据不丢失（模拟重新加载）', () => {
   const beforeAlerts = store.getAlertsByCarrier(CARRIER_ID).length;
   const beforeAcks = Array.from(store.acknowledgments.values()).length;
   const beforeRules = store.getAlertRulesByCarrier(CARRIER_ID).length;
+  const beforeVehicles = store.getAllVehiclesByCarrier(CARRIER_ID).length;
+  const beforeWebhooks = store.getWebhookConfigsByCarrier(CARRIER_ID).length;
 
   const newStore = require('../src/models/store');
   newStore._loadPersistentData();
@@ -132,14 +168,26 @@ test('服务重启后数据不丢失（模拟重新加载）', () => {
   const afterAlerts = newStore.getAlertsByCarrier(CARRIER_ID).length;
   const afterAcks = Array.from(newStore.acknowledgments.values()).length;
   const afterRules = newStore.getAlertRulesByCarrier(CARRIER_ID).length;
+  const afterVehicles = newStore.getAllVehiclesByCarrier(CARRIER_ID).length;
+  const afterWebhooks = newStore.getWebhookConfigsByCarrier(CARRIER_ID).length;
 
   assert.strictEqual(afterAlerts, beforeAlerts, '告警数量应一致');
   assert.strictEqual(afterAcks, beforeAcks, '回执数量应一致');
   assert.strictEqual(afterRules, beforeRules, '规则数量应一致');
+  assert.strictEqual(afterVehicles, beforeVehicles, '车辆数量应一致');
+  assert.strictEqual(afterWebhooks, beforeWebhooks, 'Webhook配置数量应一致');
 
   const resolvedAlert = newStore.getAlertsByCarrier(CARRIER_ID).find(a => a.ackBy === '李师傅');
   assert.ok(resolvedAlert, '重启后仍能查到处理人信息');
   assert.strictEqual(resolvedAlert.ackResult, '已收到，正在处理', '重启后仍能查到处理结果');
+
+  const veh001 = newStore.getVehicle('veh_001');
+  assert.ok(veh001, '重启后仍能查到车辆');
+  assert.strictEqual(veh001.vehicleType, 'refrigerated_42ft', '车辆信息完整');
+
+  const webhook = newStore.getWebhookConfigsByCarrier(CARRIER_ID)[0];
+  assert.ok(webhook, '重启后仍能查到Webhook配置');
+  assert.ok(webhook.events.length > 0, 'Webhook事件配置完整');
 });
 
 section('3. 规则匹配 - 按车型和线路');
@@ -333,6 +381,97 @@ test('推送失败记录持久化，便于补偿', () => {
   assert.ok(fs.existsSync(failureFile), '失败记录应持久化到文件');
 });
 
+test('推送失败列表按状态筛选 - 待重试、已成功、已耗尽', () => {
+  const webhook = store.getWebhookConfigsByCarrier(CARRIER_ID)[0];
+
+  const testAlert1 = store.createAlert({
+    vehicleId: VEHICLE_42FT, carrierId: CARRIER_ID,
+    ruleId: 'test', ruleName: '测试', type: 'test',
+    level: 'high', title: '筛选测试1', description: ''
+  });
+  const f1 = store.addPushFailure({
+    carrierId: CARRIER_ID, alertId: testAlert1.id,
+    eventType: 'alert_created', webhookId: webhook.id, webhookUrl: webhook.url,
+    payload: testAlert1, error: '超时1', retryCount: 0, maxRetries: 3,
+    nextRetryAt: new Date(Date.now() + 5 * 60 * 1000).toISOString()
+  });
+
+  const testAlert2 = store.createAlert({
+    vehicleId: VEHICLE_42FT, carrierId: CARRIER_ID,
+    ruleId: 'test', ruleName: '测试', type: 'test',
+    level: 'high', title: '筛选测试2', description: ''
+  });
+  const f2 = store.addPushFailure({
+    carrierId: CARRIER_ID, alertId: testAlert2.id,
+    eventType: 'alert_created', webhookId: webhook.id, webhookUrl: webhook.url,
+    payload: testAlert2, error: '超时2', retryCount: 0, maxRetries: 3,
+    nextRetryAt: new Date(Date.now() + 5 * 60 * 1000).toISOString()
+  });
+  store.updatePushFailure(f2.id, { status: 'retried_success' });
+
+  const testAlert3 = store.createAlert({
+    vehicleId: VEHICLE_42FT, carrierId: CARRIER_ID,
+    ruleId: 'test', ruleName: '测试', type: 'test',
+    level: 'high', title: '筛选测试3', description: ''
+  });
+  const f3 = store.addPushFailure({
+    carrierId: CARRIER_ID, alertId: testAlert3.id,
+    eventType: 'alert_created', webhookId: webhook.id, webhookUrl: webhook.url,
+    payload: testAlert3, error: '超时3', retryCount: 3, maxRetries: 3,
+    nextRetryAt: null
+  });
+  store.updatePushFailure(f3.id, { status: 'retried_exhausted' });
+
+  const all = store.getAllPushFailures(CARRIER_ID);
+  assert.ok(all.length >= 3, '全部历史至少3条');
+
+  const pending = store.getAllPushFailures(CARRIER_ID, 'pending_retry');
+  assert.ok(pending.some(f => f.id === f1.id), '待重试试列表包含f1');
+  assert.ok(!pending.some(f => f.id === f2.id), '待重试试列表不包含成功的f2');
+
+  const success = store.getAllPushFailures(CARRIER_ID, 'retried_success');
+  assert.ok(success.some(f => f.id === f2.id), '已成功列表包含f2');
+
+  const exhausted = store.getAllPushFailures(CARRIER_ID, 'retried_exhausted');
+  assert.ok(exhausted.some(f => f.id === f3.id), '已耗尽列表包含f3');
+});
+
+test('手动重试 - 失败记录不存在返回404', async () => {
+  const eventPushService = require('../src/services/eventPushService');
+  const result = await eventPushService.triggerManualRetry('non_existent_id');
+  assert.strictEqual(result.success, false);
+  assert.strictEqual(result.error, 'not_found');
+});
+
+test('手动重试 - 目标不可达时返回失败状态和下次重试时间', async () => {
+  const eventPushService = require('../src/services/eventPushService');
+  const webhook = store.getWebhookConfigsByCarrier(CARRIER_ID)[0];
+
+  const testAlert = store.createAlert({
+    vehicleId: VEHICLE_42FT, carrierId: CARRIER_ID,
+    ruleId: 'test', ruleName: '测试', type: 'test',
+    level: 'high', title: '手动重试测试', description: ''
+  });
+
+  const failure = store.addPushFailure({
+    carrierId: CARRIER_ID, alertId: testAlert.id,
+    eventType: 'alert_created', webhookId: webhook.id, webhookUrl: webhook.url,
+    payload: testAlert, error: '连接超时', retryCount: 0, maxRetries: 3,
+    nextRetryAt: new Date(Date.now() + 60 * 60 * 1000).toISOString()
+  });
+
+  const result = await eventPushService.triggerManualRetry(failure.id);
+  assert.strictEqual(result.success, false);
+  assert.ok(result.status, '应有明确状态');
+  assert.ok(result.error, '应有错误信息');
+  assert.ok(result.failure, '应返回更新后的失败记录');
+
+  const updated = store.getPushFailure(failure.id);
+  assert.strictEqual(updated.retryCount, 1, '重试次数应+1');
+  assert.ok(updated.lastRetryAt, '应有最后重试时间');
+  assert.ok(updated.nextRetryAt, '应有下次重试时间');
+});
+
 section('6. API接口完整性');
 
 test('查询车辆命中规则接口返回正确', () => {
@@ -454,25 +593,4 @@ test('货主消息脱敏，仅显示摘要', () => {
   assert.ok(!msg.checkSteps, '货主不应看到检查步骤');
 });
 
-console.log('\n' + '='.repeat(60));
-console.log('测试结果汇总');
-console.log('='.repeat(60));
-console.log(`通过: ${passed}`);
-console.log(`失败: ${failed}`);
-console.log(`总计: ${passed + failed}`);
-
-if (failed > 0) {
-  console.log('\n❌ 部分测试失败');
-  process.exit(1);
-} else {
-  console.log('\n✅ 所有测试通过！');
-  console.log('\n持久化数据文件位置: ' + path.join(__dirname, '../data/'));
-  console.log('  - vehicles.json      车辆信息');
-  console.log('  - carriers.json      承运商信息');
-  console.log('  - alert-rules.json   告警规则');
-  console.log('  - alerts.json        告警记录（含处理人、结果、时间）');
-  console.log('  - acknowledgments.json  回执留痕');
-  console.log('  - push-failures.json 推送失败记录');
-  console.log('  - webhook-configs.json Webhook配置');
-  process.exit(0);
-}
+runTests();

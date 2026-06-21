@@ -11,7 +11,7 @@
     "route": "北京-上海",
     "cargo": "生鲜冷链",
     "status": "running",
-    "createdAt": "2026-06-21T02:55:35.147Z"
+    "createdAt": "2026-06-21T03:06:39.347Z"
   },
   {
     "id": "veh_002",
@@ -25,6 +25,6 @@
     "route": "北京-广州",
     "cargo": "医药冷链",
     "status": "running",
-    "createdAt": "2026-06-21T02:55:35.147Z"
+    "createdAt": "2026-06-21T03:06:39.347Z"
   }
 ]
