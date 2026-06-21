@@ -40,8 +40,10 @@ if (require.main === module) {
     console.log('核心特性:');
     console.log('  ✓ JSON 持久化 - 服务重启数据不丢失');
     console.log('  ✓ 车型/线路规则匹配 - 多规则优先级调度');
-    console.log('  ✓ 事件推送 - Webhook 回调 + 失败重试');
-    console.log('  ✓ 告警闭环 - 回执留痕 + 状态流转');
+    console.log('  ✓ 事件推送 - Webhook 回调 + 失败重试 + HMAC签名');
+    console.log('  ✓ 告警闭环 - 回执留痕 + 超时升级 + 状态流转');
+    console.log('  ✓ 补偿看板 - 成功率/待补偿/等待窗口/耗尽统计');
+    console.log('  ✓ Webhook测试 - 配置即测 + 签名密钥');
     console.log('');
     console.log('预置测试数据:');
     console.log('  承运商: carrier_001 (顺丰冷运)');

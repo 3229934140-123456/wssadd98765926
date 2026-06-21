@@ -1,6 +1,7 @@
 const { v4: uuidv4 } = require('uuid');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const PERSISTENT_FILES = {
@@ -200,6 +201,7 @@ class MemoryStore {
       headers: {
         'Content-Type': 'application/json'
       },
+      secretKey: 'whsec_abcdef1234567890abcdef1234567890abcdef12',
       retryPolicy: {
         maxRetries: 3,
         retryIntervalMinutes: 5
@@ -350,6 +352,9 @@ class MemoryStore {
       ackBy: null,
       ackAt: null,
       ackResult: null,
+      escalationTimeoutMinutes: alertData.escalationTimeoutMinutes || 30,
+      escalatedAt: null,
+      escalatedBy: null,
       dispatchedAt: new Date().toISOString(),
       resolvedAt: null,
       createdAt: new Date().toISOString()
@@ -369,10 +374,24 @@ class MemoryStore {
     );
   }
 
+  getAlertsByCarrierGrouped(carrierId) {
+    const alerts = Array.from(this.alerts.values()).filter(a => a.carrierId === carrierId);
+    return {
+      pending: alerts.filter(a => a.status === 'pending'),
+      processing: alerts.filter(a => a.status === 'processing'),
+      escalation_pending: alerts.filter(a => a.status === 'escalation_pending'),
+      resolved: alerts.filter(a => a.status === 'resolved')
+    };
+  }
+
   getAlertsByCarrier(carrierId, options = {}) {
     let result = Array.from(this.alerts.values()).filter(a => a.carrierId === carrierId);
     if (options.status) {
-      result = result.filter(a => a.status === options.status);
+      if (Array.isArray(options.status)) {
+        result = result.filter(a => options.status.includes(a.status));
+      } else {
+        result = result.filter(a => a.status === options.status);
+      }
     }
     result.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
     return result;
@@ -466,6 +485,8 @@ class MemoryStore {
       maxRetries: failureData.maxRetries || 3,
       nextRetryAt: failureData.nextRetryAt,
       status: 'pending_retry',
+      forcedBy: failureData.forcedBy || null,
+      isTest: failureData.isTest || false,
       createdAt: new Date().toISOString()
     };
     this.pushFailures.set(failure.id, failure);
@@ -509,6 +530,93 @@ class MemoryStore {
     return Array.from(this.pushFailures.values())
       .filter(f => f.alertId === alertId)
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  }
+
+  getCompensationOverview(carrierId, period) {
+    const periodMs = { '1h': 3600000, '24h': 86400000, '7d': 604800000 }[period] || 86400000;
+    const cutoff = Date.now() - periodMs;
+
+    const allFailures = Array.from(this.pushFailures.values())
+      .filter(f => f.carrierId === carrierId && new Date(f.createdAt).getTime() >= cutoff);
+
+    const pendingRetry = allFailures.filter(f => f.status === 'pending_retry');
+    const waitingWindow = pendingRetry.filter(f => new Date(f.nextRetryAt).getTime() > Date.now());
+    const readyToRetry = pendingRetry.filter(f => new Date(f.nextRetryAt).getTime() <= Date.now());
+    const retriedSuccess = allFailures.filter(f => f.status === 'retried_success');
+    const retriedExhausted = allFailures.filter(f => f.status === 'retried_exhausted');
+    const cancelled = allFailures.filter(f => f.status === 'cancelled');
+
+    const totalAttempts = allFailures.length;
+    const successCount = retriedSuccess.length;
+    const successRate = totalAttempts > 0 ? Math.round((successCount / totalAttempts) * 100) : 100;
+
+    const recentErrors = allFailures
+      .filter(f => f.status !== 'retried_success')
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+      .slice(0, 5)
+      .map(f => ({
+        id: f.id,
+        eventType: f.eventType,
+        error: f.error || f.lastError,
+        webhookUrl: f.webhookUrl,
+        status: f.status,
+        retryCount: f.retryCount,
+        nextRetryAt: f.nextRetryAt,
+        createdAt: f.createdAt
+      }));
+
+    return {
+      carrierId,
+      period,
+      totalAttempts,
+      successRate,
+      failureCount: totalAttempts - successCount,
+      pendingCompensation: pendingRetry.length,
+      waitingWindow: waitingWindow.length,
+      readyToRetry: readyToRetry.length,
+      exhaustedCount: retriedExhausted.length,
+      cancelledCount: cancelled.length,
+      successCount,
+      recentErrors
+    };
+  }
+
+  checkAndEscalateAlerts() {
+    const now = Date.now();
+    const escalated = [];
+
+    for (const alert of this.alerts.values()) {
+      if (alert.status !== 'pending' && alert.status !== 'processing') continue;
+
+      const timeoutMs = (alert.escalationTimeoutMinutes || 30) * 60 * 1000;
+      const elapsed = now - new Date(alert.createdAt).getTime();
+
+      if (elapsed > timeoutMs && alert.status === 'pending') {
+        alert.status = 'escalation_pending';
+        alert.escalatedAt = new Date().toISOString();
+        alert.escalatedBy = 'system';
+        this._persistMap(this.alerts, PERSISTENT_FILES.alerts);
+        escalated.push(alert);
+      } else if (alert.status === 'processing') {
+        const processingTimeoutMs = timeoutMs * 2;
+        const processingElapsed = alert.ackAt
+          ? now - new Date(alert.ackAt).getTime()
+          : now - new Date(alert.createdAt).getTime();
+        if (processingElapsed > processingTimeoutMs) {
+          alert.status = 'escalation_pending';
+          alert.escalatedAt = new Date().toISOString();
+          alert.escalatedBy = 'system';
+          this._persistMap(this.alerts, PERSISTENT_FILES.alerts);
+          escalated.push(alert);
+        }
+      }
+    }
+
+    return escalated;
+  }
+
+  generateSignatureKey() {
+    return 'whsec_' + crypto.randomBytes(24).toString('hex');
   }
 
   reset() {

@@ -29,7 +29,7 @@
       "shipperNotify": true,
       "repeatIntervalMinutes": 15
     },
-    "createdAt": "2026-06-21T03:06:39.347Z"
+    "createdAt": "2026-06-21T03:19:16.475Z"
   },
   {
     "id": "rule_carrier_001_68ft",
@@ -63,6 +63,35 @@
       "shipperNotify": true,
       "repeatIntervalMinutes": 10
     },
-    "createdAt": "2026-06-21T03:06:39.347Z"
+    "createdAt": "2026-06-21T03:19:16.475Z"
+  },
+  {
+    "carrierId": "carrier_001",
+    "name": "北京-广州线路专属规则",
+    "priority": 300,
+    "enabled": true,
+    "vehicleTypes": [],
+    "routes": [
+      "北京-广州"
+    ],
+    "tirePressure": {
+      "lowPressureThreshold": 700,
+      "sameSideDoubleLow": true
+    },
+    "cooler": {
+      "highLoadThreshold": 80,
+      "continuousDurationMinutes": 15
+    },
+    "linkage": {
+      "requireBoth": true,
+      "level": "high"
+    },
+    "notification": {
+      "driverNotify": true,
+      "dispatcherNotify": true,
+      "shipperNotify": true
+    },
+    "id": "205f1577-c6ca-40a5-ba6b-dd077007401a",
+    "createdAt": "2026-06-21T03:19:16.486Z"
   }
 ]

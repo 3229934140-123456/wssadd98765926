@@ -14,10 +14,11 @@
     "headers": {
       "Content-Type": "application/json"
     },
+    "secretKey": "whsec_abcdef1234567890abcdef1234567890abcdef12",
     "retryPolicy": {
       "maxRetries": 3,
       "retryIntervalMinutes": 5
     },
-    "createdAt": "2026-06-21T03:06:39.347Z"
+    "createdAt": "2026-06-21T03:19:16.475Z"
   }
 ]

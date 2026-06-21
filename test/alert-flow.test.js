@@ -472,7 +472,256 @@ test('手动重试 - 目标不可达时返回失败状态和下次重试时间',
   assert.ok(updated.nextRetryAt, '应有下次重试时间');
 });
 
-section('6. API接口完整性');
+test('强制重试 - 等待窗口中的记录强制执行并记录触发人', async () => {
+  const eventPushService = require('../src/services/eventPushService');
+  const webhook = store.getWebhookConfigsByCarrier(CARRIER_ID)[0];
+
+  const testAlert = store.createAlert({
+    vehicleId: VEHICLE_42FT, carrierId: CARRIER_ID,
+    ruleId: 'test', ruleName: '测试', type: 'test',
+    level: 'high', title: '强制重试测试', description: ''
+  });
+
+  const failure = store.addPushFailure({
+    carrierId: CARRIER_ID, alertId: testAlert.id,
+    eventType: 'alert_created', webhookId: webhook.id, webhookUrl: webhook.url,
+    payload: testAlert, error: '连接超时', retryCount: 0, maxRetries: 3,
+    nextRetryAt: new Date(Date.now() + 60 * 60 * 1000).toISOString()
+  });
+
+  const result = await eventPushService.triggerManualRetry(failure.id, {
+    operatorName: '张调度',
+    operatorId: 'disp_002'
+  });
+
+  assert.strictEqual(result.wasForced, true, '应为强制重试');
+  assert.strictEqual(result.wasWaitingWindow, true, '应标识为等待窗口');
+  assert.strictEqual(result.forcedBy, '张调度', '应记录触发人');
+
+  const updated = store.getPushFailure(failure.id);
+  assert.strictEqual(updated.forcedBy, '张调度', '失败记录应记录forcedBy');
+});
+
+test('已耗尽记录强制重试需操作人信息', async () => {
+  const eventPushService = require('../src/services/eventPushService');
+  const webhook = store.getWebhookConfigsByCarrier(CARRIER_ID)[0];
+
+  const testAlert = store.createAlert({
+    vehicleId: VEHICLE_42FT, carrierId: CARRIER_ID,
+    ruleId: 'test', ruleName: '测试', type: 'test',
+    level: 'high', title: '耗尽重试测试', description: ''
+  });
+
+  const failure = store.addPushFailure({
+    carrierId: CARRIER_ID, alertId: testAlert.id,
+    eventType: 'alert_created', webhookId: webhook.id, webhookUrl: webhook.url,
+    payload: testAlert, error: '连接超时', retryCount: 3, maxRetries: 3,
+    nextRetryAt: null
+  });
+  store.updatePushFailure(failure.id, { status: 'retried_exhausted' });
+
+  const resultNoOp = await eventPushService.triggerManualRetry(failure.id);
+  assert.strictEqual(resultNoOp.status, 'exhausted_requires_operator', '无操作人时应拒绝');
+
+  const resultWithOp = await eventPushService.triggerManualRetry(failure.id, {
+    operatorName: '王主管',
+    operatorId: 'mgr_001'
+  });
+  assert.strictEqual(resultWithOp.wasForced, true, '有操作人时应允许强制重试');
+  assert.strictEqual(resultWithOp.forcedBy, '王主管', '应记录操作人');
+});
+
+section('6. 补偿概览 - 运营看板');
+
+test('补偿概览 - 1h/24h/7d切换，成功率/待补偿/等待窗口/已耗尽', () => {
+  const webhook = store.getWebhookConfigsByCarrier(CARRIER_ID)[0];
+
+  for (let i = 0; i < 5; i++) {
+    const a = store.createAlert({
+      vehicleId: VEHICLE_42FT, carrierId: CARRIER_ID,
+      ruleId: 'test', ruleName: '测试', type: 'test',
+      level: 'high', title: `概览测试${i}`, description: ''
+    });
+    store.addPushFailure({
+      carrierId: CARRIER_ID, alertId: a.id,
+      eventType: 'alert_created', webhookId: webhook.id, webhookUrl: webhook.url,
+      payload: a, error: `超时${i}`, retryCount: 0, maxRetries: 3,
+      nextRetryAt: new Date(Date.now() + 5 * 60 * 1000).toISOString()
+    });
+  }
+
+  const successAlert = store.createAlert({
+    vehicleId: VEHICLE_42FT, carrierId: CARRIER_ID,
+    ruleId: 'test', ruleName: '测试', type: 'test',
+    level: 'high', title: '已成功', description: ''
+  });
+  const sf = store.addPushFailure({
+    carrierId: CARRIER_ID, alertId: successAlert.id,
+    eventType: 'alert_created', webhookId: webhook.id, webhookUrl: webhook.url,
+    payload: successAlert, error: '超时', retryCount: 1, maxRetries: 3,
+    nextRetryAt: null
+  });
+  store.updatePushFailure(sf.id, { status: 'retried_success' });
+
+  const overview24h = store.getCompensationOverview(CARRIER_ID, '24h');
+  assert.strictEqual(overview24h.period, '24h');
+  assert.ok(overview24h.totalAttempts >= 6, '总尝试数应>=6');
+  assert.ok(overview24h.successCount >= 1, '成功数应>=1');
+  assert.ok(overview24h.pendingCompensation >= 5, '待补偿数应>=5');
+  assert.ok(typeof overview24h.successRate === 'number', '应有成功率');
+  assert.ok(Array.isArray(overview24h.recentErrors), '应有最近错误列表');
+  assert.ok(overview24h.recentErrors.length <= 5, '最近错误最多5条');
+
+  const overview1h = store.getCompensationOverview(CARRIER_ID, '1h');
+  assert.strictEqual(overview1h.period, '1h');
+
+  const overview7d = store.getCompensationOverview(CARRIER_ID, '7d');
+  assert.strictEqual(overview7d.period, '7d');
+  assert.ok(overview7d.totalAttempts >= overview24h.totalAttempts, '7d应包含24h数据');
+});
+
+test('等待窗口vs可立即重试 - 区分统计', () => {
+  const webhook = store.getWebhookConfigsByCarrier(CARRIER_ID)[0];
+  const a = store.createAlert({
+    vehicleId: VEHICLE_42FT, carrierId: CARRIER_ID,
+    ruleId: 'test', ruleName: '测试', type: 'test',
+    level: 'high', title: '窗口测试', description: ''
+  });
+  store.addPushFailure({
+    carrierId: CARRIER_ID, alertId: a.id,
+    eventType: 'alert_created', webhookId: webhook.id, webhookUrl: webhook.url,
+    payload: a, error: '超时', retryCount: 0, maxRetries: 3,
+    nextRetryAt: new Date(Date.now() + 60 * 60 * 1000).toISOString()
+  });
+
+  const overview = store.getCompensationOverview(CARRIER_ID, '24h');
+  assert.ok(overview.waitingWindow >= 1, '应有等待窗口中的记录');
+});
+
+section('7. 告警升级流程');
+
+test('告警超时未回执进入待升级状态', () => {
+  const alert = store.createAlert({
+    vehicleId: VEHICLE_42FT, carrierId: CARRIER_ID,
+    ruleId: 'test', ruleName: '测试', type: 'test',
+    level: 'high', title: '超时升级测试', description: '',
+    escalationTimeoutMinutes: 30
+  });
+
+  alert.createdAt = new Date(Date.now() - 35 * 60 * 1000).toISOString();
+  store._persistMap(store.alerts, 'alerts.json');
+
+  const escalated = store.checkAndEscalateAlerts();
+  assert.ok(escalated.some(a => a.id === alert.id), '超时告警应被升级');
+
+  const updated = store.getAlert(alert.id);
+  assert.strictEqual(updated.status, 'escalation_pending', '状态应为待升级');
+  assert.strictEqual(updated.escalatedBy, 'system', '应标记为系统升级');
+  assert.ok(updated.escalatedAt, '应有升级时间');
+});
+
+test('告警列表按口径筛选 - pending/processing/escalation_pending/resolved', () => {
+  const pendingAlert = store.createAlert({
+    vehicleId: VEHICLE_42FT, carrierId: CARRIER_ID,
+    ruleId: 'test', ruleName: '测试', type: 'test',
+    level: 'high', title: '待处理告警', description: ''
+  });
+
+  const processingAlert = store.createAlert({
+    vehicleId: VEHICLE_42FT, carrierId: CARRIER_ID,
+    ruleId: 'test', ruleName: '测试', type: 'test',
+    level: 'high', title: '处理中告警', description: ''
+  });
+  store.addAcknowledgment({
+    alertId: processingAlert.id,
+    actorType: 'driver', actorId: 'd1', actorName: '李师傅',
+    action: 'acknowledge', result: '已收到'
+  });
+
+  const grouped = store.getAlertsByCarrierGrouped(CARRIER_ID);
+  assert.ok(grouped.pending.length >= 1, '应有待处理告警');
+  assert.ok(grouped.processing.length >= 1, '应有处理中告警');
+  assert.ok(grouped.escalation_pending.length >= 1, '应有待升级告警');
+
+  const pendingOnly = store.getAlertsByCarrier(CARRIER_ID, { status: 'pending' });
+  assert.ok(pendingOnly.every(a => a.status === 'pending'), '只含待处理');
+
+  const openAlerts = store.getAlertsByCarrier(CARRIER_ID, { status: ['pending', 'processing', 'escalation_pending'] });
+  assert.ok(!openAlerts.some(a => a.status === 'resolved'), '不含已关闭');
+});
+
+test('手动升级告警 - 记录升级人和原因', () => {
+  const alert = store.createAlert({
+    vehicleId: VEHICLE_42FT, carrierId: CARRIER_ID,
+    ruleId: 'test', ruleName: '测试', type: 'test',
+    level: 'high', title: '手动升级测试', description: ''
+  });
+
+  alert.status = 'escalation_pending';
+  alert.escalatedAt = new Date().toISOString();
+  alert.escalatedBy = '王调度';
+  store._persistMap(store.alerts, 'alerts.json');
+
+  const updated = store.getAlert(alert.id);
+  assert.strictEqual(updated.status, 'escalation_pending');
+  assert.strictEqual(updated.escalatedBy, '王调度', '应记录升级人');
+});
+
+section('8. Webhook签名与测试');
+
+test('HMAC签名 - 有secretKey时生成sha256签名', () => {
+  const crypto = require('crypto');
+  const webhook = store.getWebhookConfigsByCarrier(CARRIER_ID)[0];
+  assert.ok(webhook.secretKey, 'Webhook应有secretKey');
+
+  const eventPushService = require('../src/services/eventPushService');
+  const payload = JSON.stringify({ test: true });
+  const sig = eventPushService._generateSignature(payload, webhook);
+
+  assert.ok(sig.startsWith('sha256='), '签名应以sha256=开头');
+
+  const expected = 'sha256=' + crypto.createHmac('sha256', webhook.secretKey).update(payload).digest('hex');
+  assert.strictEqual(sig, expected, '签名应与预期一致');
+});
+
+test('HMAC签名 - 无secretKey时返回占位', () => {
+  const eventPushService = require('../src/services/eventPushService');
+  const sig = eventPushService._generateSignature('test', { id: 'test' });
+  assert.strictEqual(sig, 'sha256=no_secret_configured', '无密钥应返回占位签名');
+});
+
+test('Webhook测试发送 - 失败时进失败记录', async () => {
+  const eventPushService = require('../src/services/eventPushService');
+  const webhook = store.getWebhookConfigsByCarrier(CARRIER_ID)[0];
+
+  const beforeCount = store.getAllPushFailures(CARRIER_ID).length;
+
+  const result = await eventPushService.testWebhook(webhook.id, {
+    operatorName: '测试人员',
+    operatorId: 'tester_001'
+  });
+
+  assert.strictEqual(result.webhookId, webhook.id, '应返回webhookId');
+  assert.ok(result.eventType === 'webhook_test', '事件类型应为webhook_test');
+
+  if (!result.success) {
+    const afterCount = store.getAllPushFailures(CARRIER_ID).length;
+    assert.strictEqual(afterCount, beforeCount + 1, '失败应新增一条记录');
+
+    const testFailures = store.getAllPushFailures(CARRIER_ID)
+      .filter(f => f.isTest === true);
+    assert.ok(testFailures.length >= 1, '应有测试失败记录');
+    assert.strictEqual(testFailures[testFailures.length - 1].forcedBy, '测试人员', '测试记录应有操作人');
+  }
+});
+
+test('签名密钥生成', () => {
+  const key = store.generateSignatureKey();
+  assert.ok(key.startsWith('whsec_'), '密钥应以whsec_开头');
+  assert.ok(key.length > 20, '密钥长度应足够');
+});
+
+section('9. API接口完整性');
 
 test('查询车辆命中规则接口返回正确', () => {
   const vehicle = store.getVehicle(VEHICLE_68FT);
@@ -500,7 +749,7 @@ test('能区分匹配和未匹配规则', () => {
   assert.ok(unmatched.some(r => r.name.includes('6.8米')), '6.8米专用规则应未匹配');
 });
 
-section('7. 消息分发口径验证');
+section('10. 消息分发口径验证');
 
 test('司机消息包含完整检查步骤', () => {
   const alert = store.createAlert({

@@ -1,5 +1,6 @@
 const http = require('http');
 const https = require('https');
+const crypto = require('crypto');
 const { URL } = require('url');
 const store = require('../models/store');
 
@@ -7,6 +8,7 @@ class EventPushService {
   constructor() {
     this.retryIntervalMs = 1 * 60 * 1000;
     this._startRetryScheduler();
+    this._startEscalationScheduler();
   }
 
   async onAlertCreated(alert) {
@@ -62,6 +64,8 @@ class EventPushService {
 
     const postData = JSON.stringify(eventPayload);
 
+    const signature = this._generateSignature(postData, webhook);
+
     const options = {
       hostname: url.hostname,
       port: url.port,
@@ -71,7 +75,7 @@ class EventPushService {
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(postData),
         'X-Webhook-Event': eventType,
-        'X-Webhook-Signature': this._generateSignature(postData, webhook),
+        'X-Webhook-Signature': signature,
         ...(webhook.headers || {})
       },
       timeout: 10000
@@ -116,10 +120,15 @@ class EventPushService {
   }
 
   _generateSignature(payload, webhook) {
-    return 'sha256=placeholder';
+    if (!webhook.secretKey) {
+      return 'sha256=no_secret_configured';
+    }
+    const hmac = crypto.createHmac('sha256', webhook.secretKey);
+    hmac.update(payload);
+    return 'sha256=' + hmac.digest('hex');
   }
 
-  _recordFailure(webhook, eventType, payload, result) {
+  _recordFailure(webhook, eventType, payload, result, extra = {}) {
     const retryPolicy = webhook.retryPolicy || { maxRetries: 3, retryIntervalMinutes: 5 };
     const nextRetryAt = new Date(Date.now() + retryPolicy.retryIntervalMinutes * 60 * 1000).toISOString();
     const errorMsg = result.error || (result.statusCode ? `HTTP ${result.statusCode}` : '未知错误');
@@ -135,7 +144,8 @@ class EventPushService {
       statusCode: result.statusCode,
       retryCount: 0,
       maxRetries: retryPolicy.maxRetries,
-      nextRetryAt
+      nextRetryAt,
+      ...extra
     });
 
     console.log(`[EventPush] 回调失败已记录: ${eventType} -> ${webhook.url}, 下次重试: ${nextRetryAt}`);
@@ -148,6 +158,26 @@ class EventPushService {
       });
     }, this.retryIntervalMs);
     console.log('[EventPush] 失败重试调度器已启动');
+  }
+
+  _startEscalationScheduler() {
+    setInterval(() => {
+      const escalated = store.checkAndEscalateAlerts();
+      if (escalated.length > 0) {
+        console.log(`[EventPush] 告警升级: ${escalated.length} 条告警进入待升级状态`);
+        for (const alert of escalated) {
+          this.onAlertUpdated(alert, {
+            field: 'status',
+            oldValue: 'pending_or_processing',
+            newValue: 'escalation_pending',
+            reason: '超时未回执，自动升级'
+          }).catch(e => {
+            console.error('[EventPush] 升级事件推送异常:', e.message);
+          });
+        }
+      }
+    }, 60 * 1000);
+    console.log('[EventPush] 告警升级调度器已启动');
   }
 
   async _processPendingFailures() {
@@ -207,7 +237,7 @@ class EventPushService {
     }
   }
 
-  async triggerManualRetry(failureId) {
+  async triggerManualRetry(failureId, operatorInfo) {
     const failure = store.getPushFailure(failureId);
     if (!failure) {
       return { success: false, error: 'not_found', message: '失败记录不存在' };
@@ -231,6 +261,23 @@ class EventPushService {
       };
     }
 
+    if (failure.status === 'retried_exhausted') {
+      if (!operatorInfo || !operatorInfo.operatorName) {
+        return {
+          success: false,
+          status: 'exhausted_requires_operator',
+          message: '已耗尽的记录需调度人员强制重试，请提供操作人信息',
+          failure
+        };
+      }
+    }
+
+    const isWaitingWindow = failure.status === 'pending_retry'
+      && failure.nextRetryAt
+      && new Date(failure.nextRetryAt).getTime() > Date.now();
+
+    const isForced = isWaitingWindow || failure.status === 'retried_exhausted';
+
     const webhook = store.getWebhookConfig(failure.webhookId);
     if (!webhook || !webhook.enabled) {
       store.updatePushFailure(failure.id, { status: 'cancelled' });
@@ -240,6 +287,10 @@ class EventPushService {
         message: '关联的 Webhook 不存在或已禁用',
         failure: store.getPushFailure(failure.id)
       };
+    }
+
+    if (operatorInfo && operatorInfo.operatorName) {
+      store.updatePushFailure(failure.id, { forcedBy: operatorInfo.operatorName });
     }
 
     const result = await this._sendWebhook(webhook, failure.eventType, failure.payload);
@@ -256,7 +307,10 @@ class EventPushService {
       return {
         success: true,
         status: 'success',
-        message: '手动重试成功',
+        message: isForced ? '强制重试成功' : '手动重试成功',
+        wasForced: isForced,
+        wasWaitingWindow: isWaitingWindow,
+        forcedBy: isForced ? (operatorInfo?.operatorName || null) : null,
         statusCode: result.statusCode,
         response: result.response,
         failure: store.getPushFailure(failure.id)
@@ -274,6 +328,9 @@ class EventPushService {
           success: false,
           status: 'exhausted',
           message: `重试已耗尽 ${newRetryCount}/${failure.maxRetries}`,
+          wasForced: isForced,
+          wasWaitingWindow: isWaitingWindow,
+          forcedBy: isForced ? (operatorInfo?.operatorName || null) : null,
           error: errorMsg,
           statusCode: result.statusCode,
           failure: store.getPushFailure(failure.id)
@@ -292,6 +349,9 @@ class EventPushService {
           success: false,
           status: 'failed_and_rescheduled',
           message: `重试失败 ${newRetryCount}/${failure.maxRetries}，已安排下次重试`,
+          wasForced: isForced,
+          wasWaitingWindow: isWaitingWindow,
+          forcedBy: isForced ? (operatorInfo?.operatorName || null) : null,
           error: errorMsg,
           statusCode: result.statusCode,
           nextRetryAt,
@@ -299,6 +359,58 @@ class EventPushService {
         };
       }
     }
+  }
+
+  async testWebhook(webhookId, operatorInfo) {
+    const webhook = store.getWebhookConfig(webhookId);
+    if (!webhook) {
+      return { success: false, error: 'not_found', message: 'Webhook不存在' };
+    }
+
+    const testPayload = {
+      id: 'test_' + Date.now(),
+      carrierId: webhook.carrierId,
+      type: 'test',
+      level: 'info',
+      title: 'Webhook连接测试',
+      description: `由${operatorInfo?.operatorName || '系统'}发起的测试事件`,
+      status: 'test'
+    };
+
+    const result = await this._sendWebhook(webhook, 'webhook_test', testPayload);
+
+    if (!result.success) {
+      const retryPolicy = webhook.retryPolicy || { maxRetries: 3, retryIntervalMinutes: 5 };
+      const nextRetryAt = new Date(Date.now() + retryPolicy.retryIntervalMinutes * 60 * 1000).toISOString();
+      const errorMsg = result.error || (result.statusCode ? `HTTP ${result.statusCode}` : '未知错误');
+
+      store.addPushFailure({
+        carrierId: webhook.carrierId,
+        alertId: testPayload.id,
+        eventType: 'webhook_test',
+        webhookId: webhook.id,
+        webhookUrl: webhook.url,
+        payload: testPayload,
+        error: errorMsg,
+        statusCode: result.statusCode,
+        retryCount: 0,
+        maxRetries: retryPolicy.maxRetries,
+        nextRetryAt,
+        forcedBy: operatorInfo?.operatorName || null,
+        isTest: true
+      });
+    }
+
+    return {
+      success: result.success,
+      webhookId: webhook.id,
+      webhookUrl: webhook.url,
+      statusCode: result.statusCode,
+      error: result.error || null,
+      response: result.response || null,
+      eventType: 'webhook_test',
+      timestamp: new Date().toISOString()
+    };
   }
 
   getPushFailures(carrierId, status) {

@@ -1,1 +1,63 @@
-[]
+[
+  {
+    "id": "816892b9-4b85-416b-86c4-495d5b976d93",
+    "alertId": "1c523c90-98f0-4c40-a7cf-ad6e28542d67",
+    "actorType": "driver",
+    "actorId": "driver_001",
+    "actorName": "李师傅",
+    "action": "acknowledge",
+    "result": "已收到，正在处理",
+    "createdAt": "2026-06-21T03:19:16.483Z"
+  },
+  {
+    "id": "29ab67c4-fee1-4837-a845-e9b29c7fc2a5",
+    "alertId": "fa3aad86-7f74-4be7-8486-a81ab4fc93d2",
+    "actorType": "dispatcher",
+    "actorId": "disp_001",
+    "actorName": "王调度",
+    "action": "resolve",
+    "result": "已联系维修站更换轮胎",
+    "remark": "预计延误1小时",
+    "createdAt": "2026-06-21T03:19:16.487Z"
+  },
+  {
+    "id": "92568409-60a2-4a97-9e7a-13dda52ab01a",
+    "alertId": "93f33227-9567-4ca5-a412-e88f192a92b5",
+    "actorType": "driver",
+    "actorId": "driver_001",
+    "actorName": "李师傅",
+    "action": "acknowledge",
+    "result": "已收到，靠边停车中",
+    "createdAt": "2026-06-21T03:19:16.488Z"
+  },
+  {
+    "id": "cfdbb43c-7ae5-4a89-b4aa-8de67d856776",
+    "alertId": "93f33227-9567-4ca5-a412-e88f192a92b5",
+    "actorType": "driver",
+    "actorId": "driver_001",
+    "actorName": "李师傅",
+    "action": "in_progress",
+    "result": "已更换备胎，正在检查冷机",
+    "createdAt": "2026-06-21T03:19:16.488Z"
+  },
+  {
+    "id": "a8a28102-383c-460a-af83-adb9b938a8df",
+    "alertId": "93f33227-9567-4ca5-a412-e88f192a92b5",
+    "actorType": "dispatcher",
+    "actorId": "disp_001",
+    "actorName": "王调度",
+    "action": "resolve",
+    "result": "已确认车辆可继续行驶",
+    "createdAt": "2026-06-21T03:19:16.489Z"
+  },
+  {
+    "id": "1a45e0d7-946e-4412-8da9-71ac5b41e573",
+    "alertId": "91941c6e-8a15-4c7a-9d09-067ad207316c",
+    "actorType": "driver",
+    "actorId": "d1",
+    "actorName": "李师傅",
+    "action": "acknowledge",
+    "result": "已收到",
+    "createdAt": "2026-06-21T03:19:16.540Z"
+  }
+]
