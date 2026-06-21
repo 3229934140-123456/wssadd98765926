@@ -7,7 +7,7 @@ class RuleEngine {
     const vehicle = store.getVehicle(vehicleId);
     if (!vehicle) return [];
 
-    const rules = store.getAlertRulesByCarrier(vehicle.carrierId);
+    const rules = store.getMatchingRulesForVehicle(vehicle);
     if (rules.length === 0) return [];
 
     const triggeredAlerts = [];
@@ -15,7 +15,12 @@ class RuleEngine {
     for (const rule of rules) {
       const result = this._evaluateRule(vehicleId, telemetry, rule, vehicle);
       if (result.triggered) {
-        triggeredAlerts.push(result.alert);
+        triggeredAlerts.push({
+          ...result.alert,
+          ruleName: rule.name,
+          rulePriority: rule.priority,
+          matchReason: rule.matchReason
+        });
       }
     }
 
@@ -69,12 +74,28 @@ class RuleEngine {
 
     if (history.length < 2) return { triggered: false };
 
+    const earliestTime = new Date(history[0].timestamp).getTime();
+    const latestTime = new Date(history[history.length - 1].timestamp).getTime();
+    const actualSpanMs = latestTime - earliestTime;
+    const minRequiredSpanMs = durationMs * 0.8;
+
+    if (actualSpanMs < minRequiredSpanMs) {
+      return {
+        triggered: false,
+        reason: 'insufficient_time_span',
+        actualSpanMinutes: Math.round(actualSpanMs / 60000),
+        requiredSpanMinutes: Math.ceil(minRequiredSpanMs / 60000)
+      };
+    }
+
     const expectedDataPoints = Math.ceil(coolerRule.continuousDurationMinutes / 5);
     if (history.length < expectedDataPoints * 0.6) return { triggered: false };
 
     let continuousHighLoad = true;
     let maxLoad = 0;
     let avgLoad = 0;
+    let firstHighLoadTime = null;
+    let lastHighLoadTime = null;
 
     for (const t of history) {
       const load = t.cooler?.loadPercent;
@@ -83,6 +104,9 @@ class RuleEngine {
       avgLoad += load;
       if (load < coolerRule.highLoadThreshold) {
         continuousHighLoad = false;
+      } else {
+        if (!firstHighLoadTime) firstHighLoadTime = t.timestamp;
+        lastHighLoadTime = t.timestamp;
       }
     }
 
@@ -91,11 +115,25 @@ class RuleEngine {
       avgLoad = avgLoad / validCount;
     }
 
+    if (!continuousHighLoad) {
+      return { triggered: false, reason: 'not_continuous', maxLoad, avgLoad };
+    }
+
+    let actualHighLoadDurationMinutes = 0;
+    if (firstHighLoadTime && lastHighLoadTime) {
+      actualHighLoadDurationMinutes = Math.round(
+        (new Date(lastHighLoadTime).getTime() - new Date(firstHighLoadTime).getTime()) / 60000
+      );
+    }
+
     return {
-      triggered: continuousHighLoad && validCount >= 2,
+      triggered: true,
       maxLoad,
       avgLoad: Math.round(avgLoad),
-      durationMinutes: coolerRule.continuousDurationMinutes
+      durationMinutes: coolerRule.continuousDurationMinutes,
+      actualDurationMinutes: Math.max(actualHighLoadDurationMinutes, Math.round(actualSpanMs / 60000)),
+      dataPoints: history.length,
+      timeSpanMinutes: Math.round(actualSpanMs / 60000)
     };
   }
 
@@ -116,7 +154,10 @@ class RuleEngine {
         maxLoad: coolerResult.maxLoad,
         avgLoad: coolerResult.avgLoad,
         threshold: rule.cooler.highLoadThreshold,
-        durationMinutes: coolerResult.durationMinutes
+        durationMinutes: coolerResult.durationMinutes,
+        actualDurationMinutes: coolerResult.actualDurationMinutes,
+        timeSpanMinutes: coolerResult.timeSpanMinutes,
+        dataPoints: coolerResult.dataPoints
       },
       compartment: {
         currentTemp: telemetry.compartmentTemp?.current,

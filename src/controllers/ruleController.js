@@ -18,6 +18,51 @@ class RuleController {
     });
   }
 
+  listRulesWithVehicleMatch(req, res) {
+    const { vehicleId } = req.params;
+
+    const vehicle = store.getVehicle(vehicleId);
+    if (!vehicle) {
+      return res.status(404).json({ error: 'vehicle_not_found' });
+    }
+
+    const matchedRules = store.getMatchingRulesForVehicle(vehicle);
+    const allRules = store.getAlertRulesByCarrier(vehicle.carrierId);
+
+    res.json({
+      vehicleId,
+      vehicleInfo: {
+        plateNumber: vehicle.plateNumber,
+        vehicleType: vehicle.vehicleType,
+        vehicleTypeName: vehicle.vehicleTypeName,
+        route: vehicle.route
+      },
+      matchedRulesCount: matchedRules.length,
+      totalRulesCount: allRules.length,
+      matchedRules: matchedRules.map(r => ({
+        id: r.id,
+        name: r.name,
+        priority: r.priority,
+        matchReason: r.matchReason,
+        vehicleTypes: r.vehicleTypes,
+        routes: r.routes,
+        tirePressure: r.tirePressure,
+        cooler: r.cooler,
+        linkage: r.linkage
+      })),
+      unmatchedRules: allRules
+        .filter(r => !matchedRules.find(m => m.id === r.id))
+        .map(r => ({
+          id: r.id,
+          name: r.name,
+          priority: r.priority,
+          vehicleTypes: r.vehicleTypes,
+          routes: r.routes,
+          enabled: r.enabled
+        }))
+    });
+  }
+
   getRule(req, res) {
     const { ruleId } = req.params;
 
@@ -75,11 +120,39 @@ class RuleController {
     });
   }
 
+  deleteRule(req, res) {
+    const { ruleId } = req.params;
+
+    const existing = store.getAlertRule(ruleId);
+    if (!existing) {
+      return res.status(404).json({ error: 'rule_not_found' });
+    }
+
+    const deleted = store.deleteAlertRule(ruleId);
+
+    res.json({
+      success: deleted,
+      message: deleted ? '规则已删除' : '删除失败'
+    });
+  }
+
   _validateRule(ruleData) {
     const errors = [];
 
     if (!ruleData.name) {
       errors.push('name is required');
+    }
+
+    if (ruleData.vehicleTypes !== undefined && !Array.isArray(ruleData.vehicleTypes)) {
+      errors.push('vehicleTypes must be an array');
+    }
+
+    if (ruleData.routes !== undefined && !Array.isArray(ruleData.routes)) {
+      errors.push('routes must be an array');
+    }
+
+    if (ruleData.priority !== undefined && typeof ruleData.priority !== 'number') {
+      errors.push('priority must be a number');
     }
 
     if (!ruleData.tirePressure) {

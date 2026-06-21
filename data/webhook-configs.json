@@ -1,0 +1,23 @@
+[
+  {
+    "id": "webhook_carrier_001",
+    "carrierId": "carrier_001",
+    "name": "自建调度系统回调",
+    "enabled": true,
+    "url": "http://localhost:9999/webhook/alerts",
+    "events": [
+      "alert_created",
+      "alert_updated",
+      "alert_resolved"
+    ],
+    "method": "POST",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "retryPolicy": {
+      "maxRetries": 3,
+      "retryIntervalMinutes": 5
+    },
+    "createdAt": "2026-06-21T02:55:35.147Z"
+  }
+]

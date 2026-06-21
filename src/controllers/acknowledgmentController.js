@@ -1,7 +1,8 @@
 const store = require('../models/store');
+const eventPushService = require('../services/eventPushService');
 
 class AcknowledgmentController {
-  acknowledge(req, res) {
+  async acknowledge(req, res) {
     const { alertId } = req.params;
     const { actorType, actorId, actorName, action, result, remark } = req.body;
 
@@ -19,6 +20,7 @@ class AcknowledgmentController {
       return res.status(400).json({ error: 'already_resolved', message: '告警已处理完成' });
     }
 
+    const previousStatus = alert.status;
     const ack = store.addAcknowledgment({
       alertId,
       actorType,
@@ -30,6 +32,24 @@ class AcknowledgmentController {
     });
 
     const updatedAlert = store.getAlert(alertId);
+
+    eventPushService.onAlertAcknowledged(updatedAlert, ack).catch(e => {
+      console.error('[Ack] 事件推送异常:', e.message);
+    });
+
+    if (updatedAlert.status === 'resolved' && previousStatus !== 'resolved') {
+      eventPushService.onAlertResolved(updatedAlert).catch(e => {
+        console.error('[Ack] 解决事件推送异常:', e.message);
+      });
+    } else if (updatedAlert.status !== previousStatus) {
+      eventPushService.onAlertUpdated(updatedAlert, {
+        field: 'status',
+        oldValue: previousStatus,
+        newValue: updatedAlert.status
+      }).catch(e => {
+        console.error('[Ack] 更新事件推送异常:', e.message);
+      });
+    }
 
     res.json({
       success: true,

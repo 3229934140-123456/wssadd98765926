@@ -1,0 +1,30 @@
+[
+  {
+    "id": "veh_001",
+    "plateNumber": "京A88888",
+    "carrierId": "carrier_001",
+    "vehicleType": "refrigerated_42ft",
+    "vehicleTypeName": "4.2米冷藏车",
+    "driverId": "driver_001",
+    "driverName": "李师傅",
+    "driverPhone": "13900139000",
+    "route": "北京-上海",
+    "cargo": "生鲜冷链",
+    "status": "running",
+    "createdAt": "2026-06-21T02:55:35.147Z"
+  },
+  {
+    "id": "veh_002",
+    "plateNumber": "京B66666",
+    "carrierId": "carrier_001",
+    "vehicleType": "refrigerated_68ft",
+    "vehicleTypeName": "6.8米冷藏车",
+    "driverId": "driver_002",
+    "driverName": "王师傅",
+    "driverPhone": "13900139002",
+    "route": "北京-广州",
+    "cargo": "医药冷链",
+    "status": "running",
+    "createdAt": "2026-06-21T02:55:35.147Z"
+  }
+]

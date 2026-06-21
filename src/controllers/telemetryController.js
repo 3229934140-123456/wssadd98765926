@@ -1,6 +1,7 @@
 const store = require('../models/store');
 const ruleEngine = require('../services/ruleEngine');
 const notificationService = require('../services/notificationService');
+const eventPushService = require('../services/eventPushService');
 
 class TelemetryController {
   async report(req, res) {
@@ -28,20 +29,36 @@ class TelemetryController {
       }
       const alert = store.createAlert(alertData);
       const dispatchResult = notificationService.dispatch(alert);
-      dispatchedAlerts.push({ alert, dispatchResult });
+
+      eventPushService.onAlertCreated(alert).catch(e => {
+        console.error('[Telemetry] 事件推送异常:', e.message);
+      });
+
+      dispatchedAlerts.push({
+        alert: {
+          id: alert.id,
+          type: alert.type,
+          level: alert.level,
+          title: alert.title,
+          ruleName: alert.ruleName,
+          matchReason: alertData.matchReason
+        },
+        dispatchResult
+      });
     }
 
     res.json({
       success: true,
       telemetryId: telemetry.id,
       receivedAt: telemetry.receivedAt,
+      vehicle: {
+        id: vehicle.id,
+        plateNumber: vehicle.plateNumber,
+        vehicleType: vehicle.vehicleType,
+        route: vehicle.route
+      },
       alertsTriggered: dispatchedAlerts.length,
-      alerts: dispatchedAlerts.map(a => ({
-        id: a.alert.id,
-        type: a.alert.type,
-        level: a.alert.level,
-        title: a.alert.title
-      }))
+      alerts: dispatchedAlerts.map(a => a.alert)
     });
   }
 

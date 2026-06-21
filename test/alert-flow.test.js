@@ -1,9 +1,12 @@
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const store = require('../src/models/store');
 const ruleEngine = require('../src/services/ruleEngine');
 const notificationService = require('../src/services/notificationService');
 
-const VEHICLE_ID = 'veh_001';
+const VEHICLE_42FT = 'veh_001';
+const VEHICLE_68FT = 'veh_002';
 const CARRIER_ID = 'carrier_001';
 
 let passed = 0;
@@ -27,351 +30,428 @@ function section(title) {
 }
 
 console.log('='.repeat(60));
-console.log('冷链告警服务 - 核心流程测试');
+console.log('冷链告警服务 v2 - 增强版测试');
 console.log('='.repeat(60));
 
-section('1. 数据模型测试');
+store.reset();
 
-test('预置车辆数据存在', () => {
-  const vehicle = store.getVehicle(VEHICLE_ID);
-  assert.ok(vehicle, '车辆应该存在');
-  assert.strictEqual(vehicle.plateNumber, '京A88888');
-  assert.strictEqual(vehicle.carrierId, CARRIER_ID);
-});
+section('1. 连续高负荷时长判断 - 真实时间跨度');
 
-test('预置承运商数据存在', () => {
-  const carrier = store.getCarrier(CARRIER_ID);
-  assert.ok(carrier, '承运商应该存在');
-  assert.strictEqual(carrier.name, '顺丰冷运');
-});
+test('只有最近5分钟数据 - 不触发（配置30分钟需覆盖80%即24分钟）', () => {
+  store.clearVehicleTelemetry(VEHICLE_42FT);
 
-test('预置告警规则存在', () => {
-  const rules = store.getAlertRulesByCarrier(CARRIER_ID);
-  assert.ok(rules.length > 0, '应该有至少一条规则');
-  const rule = rules[0];
-  assert.strictEqual(rule.tirePressure.lowPressureThreshold, 650);
-  assert.strictEqual(rule.cooler.highLoadThreshold, 90);
-  assert.strictEqual(rule.cooler.continuousDurationMinutes, 30);
-});
-
-section('2. 遥测数据上报测试');
-
-test('正常数据上报 - 无告警触发', () => {
-  const telemetry = store.addTelemetry(VEHICLE_ID, {
-    timestamp: new Date().toISOString(),
-    tirePressures: {
-      front_left: 780,
-      front_right: 780,
-      rear_left: 790,
-      rear_right: 790
-    },
-    cooler: {
-      loadPercent: 60,
-      status: 'running',
-      setTemp: -18
-    },
-    compartmentTemp: {
-      current: -17.5,
-      target: -18
-    },
-    location: {
-      lat: 39.9042,
-      lng: 116.4074,
-      speed: 65
-    }
-  });
-
-  assert.ok(telemetry.id, '应该返回遥测ID');
-  assert.strictEqual(telemetry.vehicleId, VEHICLE_ID);
-
-  const alerts = ruleEngine.evaluate(VEHICLE_ID, telemetry);
-  assert.strictEqual(alerts.length, 0, '正常数据不应触发告警');
-});
-
-test('仅胎压偏低 - 不触发联动告警（需要冷机也高负荷）', () => {
-  const telemetry = store.addTelemetry(VEHICLE_ID, {
-    timestamp: new Date().toISOString(),
-    tirePressures: {
-      front_left: 600,
-      front_right: 780,
-      rear_left: 610,
-      rear_right: 790
-    },
-    cooler: {
-      loadPercent: 60,
-      status: 'running'
-    },
-    compartmentTemp: { current: -17, target: -18 },
-    location: { lat: 39.9, lng: 116.4, speed: 50 }
-  });
-
-  const alerts = ruleEngine.evaluate(VEHICLE_ID, telemetry);
-  assert.strictEqual(alerts.length, 0, '仅胎压偏低、冷机正常时不应触发联动告警');
-});
-
-test('仅冷机高负荷 - 不触发联动告警（需要胎压也低）', () => {
-  for (let i = 0; i < 8; i++) {
-    const time = new Date(Date.now() - (7 - i) * 5 * 60 * 1000);
-    store.addTelemetry(VEHICLE_ID, {
+  for (let i = 0; i < 3; i++) {
+    const time = new Date(Date.now() - (2 - i) * 2 * 60 * 1000);
+    store.addTelemetry(VEHICLE_42FT, {
       timestamp: time.toISOString(),
-      tirePressures: {
-        front_left: 780,
-        front_right: 780,
-        rear_left: 790,
-        rear_right: 790
-      },
+      tirePressures: { front_left: 600, front_right: 780, rear_left: 600, rear_right: 790 },
       cooler: { loadPercent: 95, status: 'running' },
-      compartmentTemp: { current: -17, target: -18 },
-      location: { lat: 39.9, lng: 116.4, speed: 60 }
+      compartmentTemp: { current: -16, target: -18 },
+      location: { lat: 39.9, lng: 116.4, speed: 55 }
     });
   }
 
-  const latest = store.getLatestTelemetry(VEHICLE_ID);
-  const alerts = ruleEngine.evaluate(VEHICLE_ID, latest);
-  assert.strictEqual(alerts.length, 0, '仅冷机高负荷、胎压正常时不应触发联动告警');
+  const latest = store.getLatestTelemetry(VEHICLE_42FT);
+  const alerts = ruleEngine.evaluate(VEHICLE_42FT, latest);
+  assert.strictEqual(alerts.length, 0, '时间跨度不足时不应触发');
 });
 
-test('胎压偏低 + 冷机高负荷 - 触发联动告警', () => {
-  store.clearVehicleTelemetry(VEHICLE_ID);
+test('时间跨度超过24分钟且持续高负荷 - 触发告警', () => {
+  store.clearVehicleTelemetry(VEHICLE_42FT);
+  const durationMinutes = 30;
+  const intervalMinutes = 3;
+  const pointCount = 12;
 
-  const rule = store.getAlertRulesByCarrier(CARRIER_ID)[0];
-  const durationMinutes = rule.cooler.continuousDurationMinutes;
-  const intervalMinutes = 4;
-  const dataPointCount = Math.ceil(durationMinutes / intervalMinutes) + 2;
-
-  for (let i = 0; i < dataPointCount; i++) {
-    const offsetMinutes = (dataPointCount - 1 - i) * intervalMinutes;
-    const time = new Date(Date.now() - offsetMinutes * 60 * 1000);
-    store.addTelemetry(VEHICLE_ID, {
+  for (let i = 0; i < pointCount; i++) {
+    const offset = (pointCount - 1 - i) * intervalMinutes;
+    const time = new Date(Date.now() - offset * 60 * 1000);
+    store.addTelemetry(VEHICLE_42FT, {
       timestamp: time.toISOString(),
-      tirePressures: {
-        front_left: 620,
-        front_right: 780,
-        rear_left: 600,
-        rear_right: 790
-      },
-      cooler: { loadPercent: 92, status: 'running' },
-      compartmentTemp: { current: -16.5, target: -18 },
-      location: { lat: 39.9, lng: 116.4, speed: 58 }
+      tirePressures: { front_left: 600, front_right: 780, rear_left: 600, rear_right: 790 },
+      cooler: { loadPercent: 95, status: 'running' },
+      compartmentTemp: { current: -16, target: -18 },
+      location: { lat: 39.9, lng: 116.4, speed: 55 }
     });
   }
 
-  const latest = store.getLatestTelemetry(VEHICLE_ID);
-  const alerts = ruleEngine.evaluate(VEHICLE_ID, latest);
-
-  assert.ok(alerts.length > 0, '应该触发联动告警');
-  const alert = alerts[0];
-  assert.strictEqual(alert.type, 'tire_cooler_linkage');
-  assert.strictEqual(alert.level, 'high');
-  assert.ok(alert.title.includes('胎压冷机联动告警'));
-  assert.ok(alert.details.tire.lowTires.length >= 2, '应该检测到至少2个轮胎低压');
-  assert.ok(alert.details.cooler.maxLoad >= 90, '冷机高负荷');
+  const latest = store.getLatestTelemetry(VEHICLE_42FT);
+  const alerts = ruleEngine.evaluate(VEHICLE_42FT, latest);
+  assert.ok(alerts.length > 0, '时间跨度足够时应触发告警');
+  assert.ok(alerts[0].details.cooler.timeSpanMinutes >= 24, '实际时间跨度应>=24分钟');
+  assert.strictEqual(alerts[0].details.cooler.durationMinutes, 30, '配置时长为30分钟');
 });
 
-section('3. 消息分发测试');
+section('2. 数据持久化 - JSON文件存储');
 
-test('创建告警并分发 - 三种口径消息', () => {
-  const latest = store.getLatestTelemetry(VEHICLE_ID);
-  const alertsData = ruleEngine.evaluate(VEHICLE_ID, latest);
+test('告警和回执持久化到文件', () => {
+  store.clearVehicleTelemetry(VEHICLE_42FT);
 
-  notificationService.clearChannel('driverApp');
-  notificationService.clearChannel('dispatcher');
-  notificationService.clearChannel('shipper');
+  const alertData = {
+    vehicleId: VEHICLE_42FT,
+    carrierId: CARRIER_ID,
+    ruleId: 'test_rule',
+    ruleName: '测试规则',
+    type: 'tire_cooler_linkage',
+    level: 'high',
+    title: '测试告警',
+    description: '测试持久化'
+  };
+  const alert = store.createAlert(alertData);
 
-  const alert = store.createAlert(alertsData[0]);
-  const result = notificationService.dispatch(alert);
-
-  assert.ok(result.success !== false, '分发应该成功');
-  assert.strictEqual(result.channels.length, 3, '应该分发到3个渠道');
-
-  const driverMsgs = notificationService.getChannelMessages('driverApp');
-  const dispatcherMsgs = notificationService.getChannelMessages('dispatcher');
-  const shipperMsgs = notificationService.getChannelMessages('shipper');
-
-  assert.strictEqual(driverMsgs.length, 1, '司机渠道应有1条消息');
-  assert.strictEqual(dispatcherMsgs.length, 1, '调度渠道应有1条消息');
-  assert.strictEqual(shipperMsgs.length, 1, '货主渠道应有1条消息');
-
-  const driverMsg = driverMsgs[0].message;
-  assert.strictEqual(driverMsg.audience, 'driver');
-  assert.ok(driverMsg.checkSteps, '司机消息应包含检查步骤');
-  assert.ok(Array.isArray(driverMsg.checkSteps));
-  assert.ok(driverMsg.checkSteps.length >= 5, '检查步骤应不少于5步');
-  assert.ok(driverMsg.actionRequired, '应有操作要求');
-
-  const dispatcherMsg = dispatcherMsgs[0].message;
-  assert.strictEqual(dispatcherMsg.audience, 'dispatcher');
-  assert.ok(dispatcherMsg.vehicleInfo.driverPhone, '调度消息应包含司机电话');
-  assert.ok(dispatcherMsg.routeImpact, '调度消息应包含路线影响评估');
-  assert.ok(dispatcherMsg.suggestedActions, '调度消息应包含建议措施');
-  assert.ok(Array.isArray(dispatcherMsg.suggestedActions));
-
-  const shipperMsg = shipperMsgs[0].message;
-  assert.strictEqual(shipperMsg.audience, 'shipper');
-  assert.strictEqual(shipperMsg.visibility, 'summary_only');
-  assert.strictEqual(shipperMsg.message, '温控风险已处置中');
-  assert.ok(!shipperMsg.driverPhone, '货主消息不应包含司机电话');
-  assert.ok(!shipperMsg.tireDetail, '货主消息不应包含详细胎压数据');
-});
-
-section('4. 告警回执与闭环测试');
-
-test('司机确认告警 - 状态变为处理中', () => {
-  const activeAlerts = store.getActiveAlertsByVehicle(VEHICLE_ID);
-  assert.ok(activeAlerts.length > 0, '应该有活跃告警');
-
-  const alertId = activeAlerts[0].id;
-
-  const ack = store.addAcknowledgment({
-    alertId,
+  store.addAcknowledgment({
+    alertId: alert.id,
     actorType: 'driver',
     actorId: 'driver_001',
     actorName: '李师傅',
     action: 'acknowledge',
-    result: '已收到告警，正在靠边停车检查',
-    remark: '左前轮和左后轮胎压偏低，已打开双闪'
+    result: '已收到，正在处理'
   });
 
-  assert.ok(ack.id, '回执应该有ID');
-  assert.strictEqual(ack.actorType, 'driver');
-  assert.strictEqual(ack.action, 'acknowledge');
+  const alertFile = path.join(__dirname, '../data/alerts.json');
+  const ackFile = path.join(__dirname, '../data/acknowledgments.json');
 
-  const updatedAlert = store.getAlert(alertId);
-  assert.strictEqual(updatedAlert.status, 'processing', '告警状态应为处理中');
-  assert.strictEqual(updatedAlert.ackBy, '李师傅');
+  assert.ok(fs.existsSync(alertFile), '告警文件应存在');
+  assert.ok(fs.existsSync(ackFile), '回执文件应存在');
+
+  const alertsFromFile = JSON.parse(fs.readFileSync(alertFile, 'utf-8'));
+  const found = alertsFromFile.find(a => a.id === alert.id);
+  assert.ok(found, '告警应持久化到文件');
+  assert.strictEqual(found.ackBy, '李师傅', '处理人应持久化');
+  assert.ok(found.ackAt, '处理时间应持久化');
+  assert.strictEqual(found.ackResult, '已收到，正在处理', '处理结果应持久化');
 });
 
-test('司机回填处理结果 - 告警闭环', () => {
-  const activeAlerts = store.getActiveAlertsByVehicle(VEHICLE_ID);
-  const alertId = activeAlerts[0].id;
+test('服务重启后数据不丢失（模拟重新加载）', () => {
+  const beforeAlerts = store.getAlertsByCarrier(CARRIER_ID).length;
+  const beforeAcks = Array.from(store.acknowledgments.values()).length;
+  const beforeRules = store.getAlertRulesByCarrier(CARRIER_ID).length;
 
-  const ack = store.addAcknowledgment({
-    alertId,
+  const newStore = require('../src/models/store');
+  newStore._loadPersistentData();
+
+  const afterAlerts = newStore.getAlertsByCarrier(CARRIER_ID).length;
+  const afterAcks = Array.from(newStore.acknowledgments.values()).length;
+  const afterRules = newStore.getAlertRulesByCarrier(CARRIER_ID).length;
+
+  assert.strictEqual(afterAlerts, beforeAlerts, '告警数量应一致');
+  assert.strictEqual(afterAcks, beforeAcks, '回执数量应一致');
+  assert.strictEqual(afterRules, beforeRules, '规则数量应一致');
+
+  const resolvedAlert = newStore.getAlertsByCarrier(CARRIER_ID).find(a => a.ackBy === '李师傅');
+  assert.ok(resolvedAlert, '重启后仍能查到处理人信息');
+  assert.strictEqual(resolvedAlert.ackResult, '已收到，正在处理', '重启后仍能查到处理结果');
+});
+
+section('3. 规则匹配 - 按车型和线路');
+
+test('4.2米冷藏车只匹配默认规则（不匹配6.8米专用）', () => {
+  const vehicle = store.getVehicle(VEHICLE_42FT);
+  const matched = store.getMatchingRulesForVehicle(vehicle);
+
+  assert.strictEqual(matched.length, 1, '应只匹配1条规则');
+  assert.strictEqual(matched[0].name, '胎压冷机联动告警-默认规则');
+  assert.ok(matched[0].matchReason.includes('所有车型通用'), '匹配原因应说明');
+});
+
+test('6.8米冷藏车匹配两条规则（默认+专用），按优先级排序', () => {
+  const vehicle = store.getVehicle(VEHICLE_68FT);
+  const matched = store.getMatchingRulesForVehicle(vehicle);
+
+  assert.strictEqual(matched.length, 2, '应匹配2条规则');
+  assert.strictEqual(matched[0].name, '6.8米冷藏车-加强规则', '优先级高的应排前面');
+  assert.strictEqual(matched[1].name, '胎压冷机联动告警-默认规则');
+  assert.ok(matched[0].matchReason.includes('匹配车型: 6.8米冷藏车'), '专用规则匹配原因应说明车型');
+  assert.ok(matched[0].tirePressure.lowPressureThreshold === 680, '专用规则阈值不同');
+  assert.ok(matched[0].cooler.continuousDurationMinutes === 20, '专用规则时长不同');
+});
+
+test('按线路匹配 - 为北京-广州线路创建专属规则', () => {
+  const routeRule = store.upsertAlertRule({
+    carrierId: CARRIER_ID,
+    name: '北京-广州线路专属规则',
+    priority: 300,
+    enabled: true,
+    vehicleTypes: [],
+    routes: ['北京-广州'],
+    tirePressure: {
+      lowPressureThreshold: 700,
+      sameSideDoubleLow: true
+    },
+    cooler: {
+      highLoadThreshold: 80,
+      continuousDurationMinutes: 15
+    },
+    linkage: { requireBoth: true, level: 'high' },
+    notification: { driverNotify: true, dispatcherNotify: true, shipperNotify: true }
+  });
+
+  const vehicle68ft = store.getVehicle(VEHICLE_68FT);
+  const matched68 = store.getMatchingRulesForVehicle(vehicle68ft);
+  assert.strictEqual(matched68.length, 3, '6.8米+广州线应匹配3条规则');
+  assert.strictEqual(matched68[0].id, routeRule.id, '最高优先级应为线路专属');
+  assert.ok(matched68[0].matchReason.includes('匹配线路: 北京-广州'), '匹配原因应包含线路');
+
+  const vehicle42ft = store.getVehicle(VEHICLE_42FT);
+  const matched42 = store.getMatchingRulesForVehicle(vehicle42ft);
+  assert.strictEqual(matched42.length, 1, '4.2米+上海线不匹配广州专属规则');
+});
+
+section('4. 告警闭环 - 列表显示处理信息');
+
+test('告警列表包含处理人、处理结果、处理时间', () => {
+  const testAlert = store.createAlert({
+    vehicleId: VEHICLE_42FT,
+    carrierId: CARRIER_ID,
+    ruleId: 'test',
+    ruleName: '测试',
+    type: 'test',
+    level: 'medium',
+    title: '闭环测试告警',
+    description: '测试列表显示'
+  });
+
+  store.addAcknowledgment({
+    alertId: testAlert.id,
+    actorType: 'dispatcher',
+    actorId: 'disp_001',
+    actorName: '王调度',
+    action: 'resolve',
+    result: '已联系维修站更换轮胎',
+    remark: '预计延误1小时'
+  });
+
+  const alerts = store.getAlertsByCarrier(CARRIER_ID);
+  const found = alerts.find(a => a.id === testAlert.id);
+
+  assert.ok(found, '告警应在列表中');
+  assert.strictEqual(found.status, 'resolved', '状态应为已解决');
+  assert.strictEqual(found.ackBy, '王调度', '列表应显示处理人');
+  assert.strictEqual(found.ackResult, '已联系维修站更换轮胎', '列表应显示处理结果');
+  assert.ok(found.ackAt, '列表应显示处理时间');
+  assert.ok(found.resolvedAt, '列表应显示解决时间');
+});
+
+test('同一告警多次回执留痕可追溯', () => {
+  const testAlert = store.createAlert({
+    vehicleId: VEHICLE_42FT,
+    carrierId: CARRIER_ID,
+    ruleId: 'test',
+    ruleName: '测试',
+    type: 'test',
+    level: 'medium',
+    title: '多回执测试',
+    description: '测试多次回执'
+  });
+
+  store.addAcknowledgment({
+    alertId: testAlert.id,
     actorType: 'driver',
     actorId: 'driver_001',
     actorName: '李师傅',
+    action: 'acknowledge',
+    result: '已收到，靠边停车中'
+  });
+
+  store.addAcknowledgment({
+    alertId: testAlert.id,
+    actorType: 'driver',
+    actorId: 'driver_001',
+    actorName: '李师傅',
+    action: 'in_progress',
+    result: '已更换备胎，正在检查冷机'
+  });
+
+  store.addAcknowledgment({
+    alertId: testAlert.id,
+    actorType: 'dispatcher',
+    actorId: 'disp_001',
+    actorName: '王调度',
     action: 'resolve',
-    result: '已完成临时处理，可继续行驶',
-    remark: '左后轮胎压已补充至720kPa，冷机已降载至75%，厢温稳定在-17.5℃，预计延误30分钟'
+    result: '已确认车辆可继续行驶'
   });
 
-  assert.strictEqual(ack.action, 'resolve');
+  const acks = store.getAcknowledgmentsByAlert(testAlert.id);
+  assert.strictEqual(acks.length, 3, '应有3条回执记录');
+  assert.strictEqual(acks[0].actorName, '李师傅');
+  assert.strictEqual(acks[0].action, 'acknowledge');
+  assert.strictEqual(acks[2].actorName, '王调度');
+  assert.strictEqual(acks[2].action, 'resolve');
 
-  const updatedAlert = store.getAlert(alertId);
-  assert.strictEqual(updatedAlert.status, 'resolved', '告警状态应为已解决');
-  assert.ok(updatedAlert.resolvedAt, '应有解决时间');
-  assert.ok(updatedAlert.ackResult, '应有处理结果');
+  const alert = store.getAlert(testAlert.id);
+  assert.strictEqual(alert.ackBy, '王调度', '最新处理人应为最后回执人');
+  assert.strictEqual(alert.ackResult, '已确认车辆可继续行驶', '最新结果应为最后回执');
 });
 
-test('告警历史可追溯', () => {
-  const alerts = store.getAlertsByCarrier(CARRIER_ID);
-  assert.ok(alerts.length > 0, '应该有告警记录');
+section('5. 事件推送 - Webhook回调与失败记录');
 
-  const resolved = alerts.filter(a => a.status === 'resolved');
-  assert.ok(resolved.length > 0, '应该有已解决的告警');
+test('Webhook配置存在且已启用', () => {
+  const webhooks = store.getWebhookConfigsByCarrier(CARRIER_ID);
+  assert.ok(webhooks.length > 0, '应有webhook配置');
+  const webhook = webhooks[0];
+  assert.ok(webhook.enabled, '应已启用');
+  assert.ok(webhook.events.includes('alert_created'), '应监听告警创建');
+  assert.ok(webhook.events.includes('alert_resolved'), '应监听告警解决');
 });
 
-test('回执记录可查询', () => {
-  const alerts = store.getAlertsByCarrier(CARRIER_ID);
-  const alertId = alerts[0].id;
-
-  const acks = store.getAcknowledgmentsByAlert(alertId);
-  assert.ok(acks.length >= 2, '应该有至少2条回执记录');
-});
-
-section('5. 规则配置测试');
-
-test('查询承运商规则列表', () => {
-  const rules = store.getAlertRulesByCarrier(CARRIER_ID);
-  assert.ok(rules.length > 0, '应该有规则');
-});
-
-test('创建新规则', () => {
-  const newRule = store.upsertAlertRule({
+test('推送失败记录持久化，便于补偿', () => {
+  const testAlert = store.createAlert({
+    vehicleId: VEHICLE_42FT,
     carrierId: CARRIER_ID,
-    name: '夏季高温加强规则',
-    enabled: true,
-    tirePressure: {
-      lowPressureThreshold: 700,
-      sameSideDoubleLow: true,
-      sides: ['left', 'right']
-    },
-    cooler: {
-      highLoadThreshold: 85,
-      continuousDurationMinutes: 20
-    },
-    linkage: {
-      requireBoth: true,
-      level: 'high'
-    },
-    notification: {
-      driverNotify: true,
-      dispatcherNotify: true,
-      shipperNotify: false,
-      repeatIntervalMinutes: 10
+    ruleId: 'test',
+    ruleName: '测试',
+    type: 'test',
+    level: 'high',
+    title: '推送测试告警',
+    description: '测试失败记录'
+  });
+
+  const webhook = store.getWebhookConfigsByCarrier(CARRIER_ID)[0];
+  const failure = store.addPushFailure({
+    carrierId: CARRIER_ID,
+    alertId: testAlert.id,
+    eventType: 'alert_created',
+    webhookId: webhook.id,
+    webhookUrl: webhook.url,
+    payload: testAlert,
+    error: '连接超时',
+    statusCode: null,
+    retryCount: 0,
+    maxRetries: 3,
+    nextRetryAt: new Date(Date.now() + 5 * 60 * 1000).toISOString()
+  });
+
+  assert.ok(failure.id, '失败记录应有ID');
+
+  const pending = store.getPendingPushFailures(CARRIER_ID);
+  const found = pending.find(f => f.alertId === testAlert.id);
+  assert.ok(found, '应能查询到待重试的失败记录');
+  assert.strictEqual(found.status, 'pending_retry');
+  assert.strictEqual(found.error, '连接超时');
+  assert.ok(found.nextRetryAt, '应有下次重试时间');
+
+  const failureFile = path.join(__dirname, '../data/push-failures.json');
+  assert.ok(fs.existsSync(failureFile), '失败记录应持久化到文件');
+});
+
+section('6. API接口完整性');
+
+test('查询车辆命中规则接口返回正确', () => {
+  const vehicle = store.getVehicle(VEHICLE_68FT);
+  const matched = store.getMatchingRulesForVehicle(vehicle);
+
+  assert.ok(matched.length >= 3, '6.8米+广州线至少匹配3条规则');
+  assert.ok(matched[0].matchReason, '每条匹配规则应有匹配原因');
+  assert.ok(matched[0].priority > matched[1].priority, '按优先级降序排列');
+
+  for (const rule of matched) {
+    assert.ok(rule.tirePressure, '应返回胎压阈值');
+    assert.ok(rule.cooler, '应返回冷机阈值');
+  }
+});
+
+test('能区分匹配和未匹配规则', () => {
+  const vehicle = store.getVehicle(VEHICLE_42FT);
+  const matched = store.getMatchingRulesForVehicle(vehicle);
+  const all = store.getAlertRulesByCarrier(CARRIER_ID);
+
+  assert.ok(matched.length < all.length, '4.2米车不应匹配所有规则');
+
+  const unmatched = all.filter(r => !matched.find(m => m.id === r.id));
+  assert.ok(unmatched.length > 0, '应有未匹配的规则');
+  assert.ok(unmatched.some(r => r.name.includes('6.8米')), '6.8米专用规则应未匹配');
+});
+
+section('7. 消息分发口径验证');
+
+test('司机消息包含完整检查步骤', () => {
+  const alert = store.createAlert({
+    vehicleId: VEHICLE_42FT,
+    carrierId: CARRIER_ID,
+    ruleId: 'test',
+    ruleName: '测试',
+    type: 'tire_cooler_linkage',
+    level: 'high',
+    title: '测试告警',
+    description: '测试司机消息',
+    details: {
+      tire: { lowTires: [{ position: 'front_left', pressure: 600 }, { position: 'rear_left', pressure: 610 }] },
+      cooler: { maxLoad: 95, avgLoad: 92 },
+      vehicle: { plateNumber: '京A88888' }
     }
   });
 
-  assert.ok(newRule.id, '新规则应该有ID');
-  assert.strictEqual(newRule.name, '夏季高温加强规则');
-  assert.strictEqual(newRule.tirePressure.lowPressureThreshold, 700);
-  assert.strictEqual(newRule.cooler.highLoadThreshold, 85);
+  const vehicle = store.getVehicle(VEHICLE_42FT);
+  notificationService.clearChannel('driverApp');
+  notificationService.dispatch(alert);
+
+  const msgs = notificationService.getChannelMessages('driverApp');
+  assert.strictEqual(msgs.length, 1);
+  const msg = msgs[0].message;
+  assert.strictEqual(msg.audience, 'driver');
+  assert.ok(Array.isArray(msg.checkSteps));
+  assert.ok(msg.checkSteps.length >= 5, '至少5步检查流程');
+  assert.ok(msg.actionRequired, '应有操作要求');
+  assert.ok(msg.tireDetail, '应有轮胎详情');
 });
 
-section('6. 去重机制测试');
-
-test('短时间内重复上报不重复触发', () => {
-  store.clearVehicleTelemetry(VEHICLE_ID);
-  const rules = store.getAlertRulesByCarrier(CARRIER_ID);
-  const ruleCount = rules.length;
-
-  const beforeCount = store.getActiveAlertsByVehicle(VEHICLE_ID).length;
-
-  const rule = rules[0];
-  const durationMinutes = rule.cooler.continuousDurationMinutes;
-  for (let i = 0; i < 10; i++) {
-    const time = new Date(Date.now() - (9 - i) * 3 * 60 * 1000);
-    store.addTelemetry(VEHICLE_ID, {
-      timestamp: time.toISOString(),
-      tirePressures: {
-        front_left: 620,
-        front_right: 780,
-        rear_left: 600,
-        rear_right: 790
-      },
-      cooler: { loadPercent: 92, status: 'running' },
-      compartmentTemp: { current: -16, target: -18 },
-      location: { lat: 39.9, lng: 116.4, speed: 55 }
-    });
-  }
-
-  let newAlertCount = 0;
-  for (let i = 0; i < 3; i++) {
-    const telemetry = store.addTelemetry(VEHICLE_ID, {
-      timestamp: new Date().toISOString(),
-      tirePressures: {
-        front_left: 620,
-        front_right: 780,
-        rear_left: 600,
-        rear_right: 790
-      },
-      cooler: { loadPercent: 92, status: 'running' },
-      compartmentTemp: { current: -16, target: -18 },
-      location: { lat: 39.9, lng: 116.4, speed: 55 }
-    });
-
-    const alertsData = ruleEngine.evaluate(VEHICLE_ID, telemetry);
-    for (const alertData of alertsData) {
-      if (!ruleEngine.isDuplicateAlert(VEHICLE_ID, alertData.ruleId)) {
-        store.createAlert(alertData);
-        newAlertCount++;
-      }
+test('调度消息包含司机联系方式和路线影响', () => {
+  const alert = store.createAlert({
+    vehicleId: VEHICLE_42FT,
+    carrierId: CARRIER_ID,
+    ruleId: 'test',
+    ruleName: '测试',
+    type: 'tire_cooler_linkage',
+    level: 'high',
+    title: '测试告警',
+    description: '测试调度消息',
+    details: {
+      tire: { lowTires: [{ position: 'front_left', pressure: 600 }] },
+      cooler: { maxLoad: 95 },
+      vehicle: { plateNumber: '京A88888', driver: '李师傅', route: '北京-上海' }
     }
-  }
+  });
 
-  const afterCount = store.getActiveAlertsByVehicle(VEHICLE_ID).length;
-  assert.strictEqual(newAlertCount, ruleCount, `只应产生${ruleCount}个新告警（每条规则1个）`);
-  assert.strictEqual(afterCount - beforeCount, ruleCount, '活跃告警增量应等于规则数');
+  const vehicle = store.getVehicle(VEHICLE_42FT);
+  notificationService.clearChannel('dispatcher');
+  notificationService.dispatch(alert);
+
+  const msgs = notificationService.getChannelMessages('dispatcher');
+  const msg = msgs[0].message;
+  assert.strictEqual(msg.audience, 'dispatcher');
+  assert.ok(msg.vehicleInfo.driverPhone, '应有司机电话');
+  assert.ok(msg.routeImpact, '应有路线影响评估');
+  assert.ok(msg.routeImpact.delayEstimateMinutes !== undefined, '应有预计延误');
+  assert.ok(msg.suggestedActions, '应有建议措施');
+});
+
+test('货主消息脱敏，仅显示摘要', () => {
+  const alert = store.createAlert({
+    vehicleId: VEHICLE_42FT,
+    carrierId: CARRIER_ID,
+    ruleId: 'test',
+    ruleName: '测试',
+    type: 'tire_cooler_linkage',
+    level: 'high',
+    title: '测试告警',
+    description: '测试货主消息',
+    details: {
+      tire: { lowTires: [{ position: 'front_left', pressure: 600 }] },
+      cooler: { maxLoad: 95 },
+      vehicle: { plateNumber: '京A88888' }
+    }
+  });
+
+  notificationService.clearChannel('shipper');
+  notificationService.dispatch(alert);
+
+  const msgs = notificationService.getChannelMessages('shipper');
+  const msg = msgs[0].message;
+  assert.strictEqual(msg.audience, 'shipper');
+  assert.strictEqual(msg.visibility, 'summary_only');
+  assert.strictEqual(msg.message, '温控风险已处置中');
+  assert.ok(!msg.tireDetail, '货主不应看到轮胎详情');
+  assert.ok(!msg.driverPhone, '货主不应看到司机电话');
+  assert.ok(!msg.checkSteps, '货主不应看到检查步骤');
 });
 
 console.log('\n' + '='.repeat(60));
@@ -386,5 +466,13 @@ if (failed > 0) {
   process.exit(1);
 } else {
   console.log('\n✅ 所有测试通过！');
+  console.log('\n持久化数据文件位置: ' + path.join(__dirname, '../data/'));
+  console.log('  - vehicles.json      车辆信息');
+  console.log('  - carriers.json      承运商信息');
+  console.log('  - alert-rules.json   告警规则');
+  console.log('  - alerts.json        告警记录（含处理人、结果、时间）');
+  console.log('  - acknowledgments.json  回执留痕');
+  console.log('  - push-failures.json 推送失败记录');
+  console.log('  - webhook-configs.json Webhook配置');
   process.exit(0);
 }

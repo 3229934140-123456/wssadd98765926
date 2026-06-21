@@ -1,0 +1,68 @@
+[
+  {
+    "id": "rule_carrier_001_default",
+    "carrierId": "carrier_001",
+    "name": "胎压冷机联动告警-默认规则",
+    "priority": 100,
+    "enabled": true,
+    "vehicleTypes": [],
+    "routes": [],
+    "tirePressure": {
+      "lowPressureThreshold": 650,
+      "sameSideDoubleLow": true,
+      "sides": [
+        "left",
+        "right"
+      ]
+    },
+    "cooler": {
+      "highLoadThreshold": 90,
+      "continuousDurationMinutes": 30
+    },
+    "linkage": {
+      "requireBoth": true,
+      "level": "high"
+    },
+    "notification": {
+      "driverNotify": true,
+      "dispatcherNotify": true,
+      "shipperNotify": true,
+      "repeatIntervalMinutes": 15
+    },
+    "createdAt": "2026-06-21T02:55:35.147Z"
+  },
+  {
+    "id": "rule_carrier_001_68ft",
+    "carrierId": "carrier_001",
+    "name": "6.8米冷藏车-加强规则",
+    "priority": 200,
+    "enabled": true,
+    "vehicleTypes": [
+      "refrigerated_68ft"
+    ],
+    "routes": [],
+    "tirePressure": {
+      "lowPressureThreshold": 680,
+      "sameSideDoubleLow": true,
+      "sides": [
+        "left",
+        "right"
+      ]
+    },
+    "cooler": {
+      "highLoadThreshold": 85,
+      "continuousDurationMinutes": 20
+    },
+    "linkage": {
+      "requireBoth": true,
+      "level": "high"
+    },
+    "notification": {
+      "driverNotify": true,
+      "dispatcherNotify": true,
+      "shipperNotify": true,
+      "repeatIntervalMinutes": 10
+    },
+    "createdAt": "2026-06-21T02:55:35.147Z"
+  }
+]

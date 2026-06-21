@@ -1,4 +1,17 @@
 const { v4: uuidv4 } = require('uuid');
+const fs = require('fs');
+const path = require('path');
+
+const DATA_DIR = path.join(process.cwd(), 'data');
+const PERSISTENT_FILES = {
+  vehicles: 'vehicles.json',
+  carriers: 'carriers.json',
+  alertRules: 'alert-rules.json',
+  alerts: 'alerts.json',
+  acknowledgments: 'acknowledgments.json',
+  pushFailures: 'push-failures.json',
+  webhookConfigs: 'webhook-configs.json'
+};
 
 class MemoryStore {
   constructor() {
@@ -8,7 +21,70 @@ class MemoryStore {
     this.alerts = new Map();
     this.acknowledgments = new Map();
     this.carriers = new Map();
-    this._initSeedData();
+    this.pushFailures = new Map();
+    this.webhookConfigs = new Map();
+    this._persistEnabled = true;
+    this._loadPersistentData();
+  }
+
+  _ensureDataDir() {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+  }
+
+  _loadPersistentData() {
+    this._ensureDataDir();
+
+    const loadMap = (map, filename) => {
+      const filePath = path.join(DATA_DIR, filename);
+      if (fs.existsSync(filePath)) {
+        try {
+          const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+          for (const item of data) {
+            map.set(item.id, item);
+          }
+          return true;
+        } catch (e) {
+          console.error(`[Store] 加载 ${filename} 失败:`, e.message);
+        }
+      }
+      return false;
+    };
+
+    const hasData = loadMap(this.carriers, PERSISTENT_FILES.carriers)
+      || loadMap(this.vehicles, PERSISTENT_FILES.vehicles)
+      || loadMap(this.alertRules, PERSISTENT_FILES.alertRules)
+      || loadMap(this.alerts, PERSISTENT_FILES.alerts)
+      || loadMap(this.acknowledgments, PERSISTENT_FILES.acknowledgments)
+      || loadMap(this.pushFailures, PERSISTENT_FILES.pushFailures)
+      || loadMap(this.webhookConfigs, PERSISTENT_FILES.webhookConfigs);
+
+    if (!hasData) {
+      console.log('[Store] 未找到持久化数据，初始化种子数据');
+      this._initSeedData();
+      this._persistAll();
+    } else {
+      console.log(`[Store] 已加载持久化数据: ${this.carriers.size}承运商 ${this.vehicles.size}车辆 ${this.alertRules.size}规则 ${this.alerts.size}告警 ${this.acknowledgments.size}回执`);
+    }
+  }
+
+  _persistMap(map, filename) {
+    if (!this._persistEnabled) return;
+    this._ensureDataDir();
+    const filePath = path.join(DATA_DIR, filename);
+    const data = Array.from(map.values());
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
+  }
+
+  _persistAll() {
+    this._persistMap(this.carriers, PERSISTENT_FILES.carriers);
+    this._persistMap(this.vehicles, PERSISTENT_FILES.vehicles);
+    this._persistMap(this.alertRules, PERSISTENT_FILES.alertRules);
+    this._persistMap(this.alerts, PERSISTENT_FILES.alerts);
+    this._persistMap(this.acknowledgments, PERSISTENT_FILES.acknowledgments);
+    this._persistMap(this.pushFailures, PERSISTENT_FILES.pushFailures);
+    this._persistMap(this.webhookConfigs, PERSISTENT_FILES.webhookConfigs);
   }
 
   _initSeedData() {
@@ -24,6 +100,8 @@ class MemoryStore {
       id: 'veh_001',
       plateNumber: '京A88888',
       carrierId: 'carrier_001',
+      vehicleType: 'refrigerated_42ft',
+      vehicleTypeName: '4.2米冷藏车',
       driverId: 'driver_001',
       driverName: '李师傅',
       driverPhone: '13900139000',
@@ -33,11 +111,29 @@ class MemoryStore {
       createdAt: new Date().toISOString()
     });
 
+    this.vehicles.set('veh_002', {
+      id: 'veh_002',
+      plateNumber: '京B66666',
+      carrierId: 'carrier_001',
+      vehicleType: 'refrigerated_68ft',
+      vehicleTypeName: '6.8米冷藏车',
+      driverId: 'driver_002',
+      driverName: '王师傅',
+      driverPhone: '13900139002',
+      route: '北京-广州',
+      cargo: '医药冷链',
+      status: 'running',
+      createdAt: new Date().toISOString()
+    });
+
     this.alertRules.set('rule_carrier_001_default', {
       id: 'rule_carrier_001_default',
       carrierId: 'carrier_001',
       name: '胎压冷机联动告警-默认规则',
+      priority: 100,
       enabled: true,
+      vehicleTypes: [],
+      routes: [],
       tirePressure: {
         lowPressureThreshold: 650,
         sameSideDoubleLow: true,
@@ -59,10 +155,68 @@ class MemoryStore {
       },
       createdAt: new Date().toISOString()
     });
+
+    this.alertRules.set('rule_carrier_001_68ft', {
+      id: 'rule_carrier_001_68ft',
+      carrierId: 'carrier_001',
+      name: '6.8米冷藏车-加强规则',
+      priority: 200,
+      enabled: true,
+      vehicleTypes: ['refrigerated_68ft'],
+      routes: [],
+      tirePressure: {
+        lowPressureThreshold: 680,
+        sameSideDoubleLow: true,
+        sides: ['left', 'right']
+      },
+      cooler: {
+        highLoadThreshold: 85,
+        continuousDurationMinutes: 20
+      },
+      linkage: {
+        requireBoth: true,
+        level: 'high'
+      },
+      notification: {
+        driverNotify: true,
+        dispatcherNotify: true,
+        shipperNotify: true,
+        repeatIntervalMinutes: 10
+      },
+      createdAt: new Date().toISOString()
+    });
+
+    this.webhookConfigs.set('webhook_carrier_001', {
+      id: 'webhook_carrier_001',
+      carrierId: 'carrier_001',
+      name: '自建调度系统回调',
+      enabled: true,
+      url: 'http://localhost:9999/webhook/alerts',
+      events: ['alert_created', 'alert_updated', 'alert_resolved'],
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      retryPolicy: {
+        maxRetries: 3,
+        retryIntervalMinutes: 5
+      },
+      createdAt: new Date().toISOString()
+    });
   }
 
   getVehicle(id) {
     return this.vehicles.get(id);
+  }
+
+  addVehicle(vehicle) {
+    if (!vehicle.id) {
+      vehicle.id = uuidv4();
+      vehicle.createdAt = new Date().toISOString();
+    }
+    this.vehicles.set(vehicle.id, vehicle);
+    this._persistMap(this.vehicles, PERSISTENT_FILES.vehicles);
+    return vehicle;
   }
 
   addTelemetry(vehicleId, data) {
@@ -82,7 +236,7 @@ class MemoryStore {
     }
     const history = this.telemetryHistory.get(vehicleId);
     history.push(record);
-    if (history.length > 1000) {
+    if (history.length > 2000) {
       history.shift();
     }
     return record;
@@ -99,8 +253,51 @@ class MemoryStore {
     return history.length > 0 ? history[history.length - 1] : null;
   }
 
+  getAllVehiclesByCarrier(carrierId) {
+    return Array.from(this.vehicles.values()).filter(v => v.carrierId === carrierId);
+  }
+
   getAlertRulesByCarrier(carrierId) {
-    return Array.from(this.alertRules.values()).filter(r => r.carrierId === carrierId && r.enabled);
+    return Array.from(this.alertRules.values())
+      .filter(r => r.carrierId === carrierId && r.enabled)
+      .sort((a, b) => (b.priority || 0) - (a.priority || 0));
+  }
+
+  getMatchingRulesForVehicle(vehicle) {
+    const allRules = this.getAlertRulesByCarrier(vehicle.carrierId);
+    const matched = [];
+
+    for (const rule of allRules) {
+      const typeMatch = !rule.vehicleTypes || rule.vehicleTypes.length === 0
+        || rule.vehicleTypes.includes(vehicle.vehicleType);
+
+      const routeMatch = !rule.routes || rule.routes.length === 0
+        || rule.routes.includes(vehicle.route);
+
+      if (typeMatch && routeMatch) {
+        matched.push({
+          ...rule,
+          matchReason: this._describeMatchReason(rule, vehicle)
+        });
+      }
+    }
+
+    return matched;
+  }
+
+  _describeMatchReason(rule, vehicle) {
+    const reasons = [];
+    if (!rule.vehicleTypes || rule.vehicleTypes.length === 0) {
+      reasons.push('所有车型通用');
+    } else if (rule.vehicleTypes.includes(vehicle.vehicleType)) {
+      reasons.push(`匹配车型: ${vehicle.vehicleTypeName || vehicle.vehicleType}`);
+    }
+    if (!rule.routes || rule.routes.length === 0) {
+      reasons.push('所有线路通用');
+    } else if (rule.routes.includes(vehicle.route)) {
+      reasons.push(`匹配线路: ${vehicle.route}`);
+    }
+    return reasons.join('，');
   }
 
   getAlertRule(id) {
@@ -112,8 +309,26 @@ class MemoryStore {
       rule.id = uuidv4();
       rule.createdAt = new Date().toISOString();
     }
+    if (rule.priority === undefined) {
+      rule.priority = 100;
+    }
+    if (!rule.vehicleTypes) {
+      rule.vehicleTypes = [];
+    }
+    if (!rule.routes) {
+      rule.routes = [];
+    }
     this.alertRules.set(rule.id, rule);
+    this._persistMap(this.alertRules, PERSISTENT_FILES.alertRules);
     return rule;
+  }
+
+  deleteAlertRule(id) {
+    const deleted = this.alertRules.delete(id);
+    if (deleted) {
+      this._persistMap(this.alertRules, PERSISTENT_FILES.alertRules);
+    }
+    return deleted;
   }
 
   createAlert(alertData) {
@@ -122,6 +337,7 @@ class MemoryStore {
       vehicleId: alertData.vehicleId,
       carrierId: alertData.carrierId,
       ruleId: alertData.ruleId,
+      ruleName: alertData.ruleName,
       type: alertData.type || 'tire_cooler_linkage',
       level: alertData.level || 'high',
       title: alertData.title,
@@ -136,6 +352,7 @@ class MemoryStore {
       createdAt: new Date().toISOString()
     };
     this.alerts.set(alert.id, alert);
+    this._persistMap(this.alerts, PERSISTENT_FILES.alerts);
     return alert;
   }
 
@@ -163,6 +380,7 @@ class MemoryStore {
     if (!alert) return null;
     alert.status = status;
     Object.assign(alert, updateData);
+    this._persistMap(this.alerts, PERSISTENT_FILES.alerts);
     return alert;
   }
 
@@ -191,7 +409,10 @@ class MemoryStore {
       } else if (ack.action === 'acknowledge') {
         alert.status = 'processing';
       }
+      this._persistMap(this.alerts, PERSISTENT_FILES.alerts);
     }
+
+    this._persistMap(this.acknowledgments, PERSISTENT_FILES.acknowledgments);
     return ack;
   }
 
@@ -205,6 +426,73 @@ class MemoryStore {
     return this.carriers.get(id);
   }
 
+  getAllCarriers() {
+    return Array.from(this.carriers.values());
+  }
+
+  getWebhookConfigsByCarrier(carrierId) {
+    return Array.from(this.webhookConfigs.values()).filter(w => w.carrierId === carrierId && w.enabled);
+  }
+
+  getWebhookConfig(id) {
+    return this.webhookConfigs.get(id);
+  }
+
+  upsertWebhookConfig(config) {
+    if (!config.id) {
+      config.id = uuidv4();
+      config.createdAt = new Date().toISOString();
+    }
+    this.webhookConfigs.set(config.id, config);
+    this._persistMap(this.webhookConfigs, PERSISTENT_FILES.webhookConfigs);
+    return config;
+  }
+
+  addPushFailure(failureData) {
+    const failure = {
+      id: uuidv4(),
+      carrierId: failureData.carrierId,
+      alertId: failureData.alertId,
+      eventType: failureData.eventType,
+      webhookId: failureData.webhookId,
+      webhookUrl: failureData.webhookUrl,
+      payload: failureData.payload,
+      error: failureData.error,
+      statusCode: failureData.statusCode,
+      retryCount: failureData.retryCount || 0,
+      maxRetries: failureData.maxRetries || 3,
+      nextRetryAt: failureData.nextRetryAt,
+      status: 'pending_retry',
+      createdAt: new Date().toISOString()
+    };
+    this.pushFailures.set(failure.id, failure);
+    this._persistMap(this.pushFailures, PERSISTENT_FILES.pushFailures);
+    return failure;
+  }
+
+  updatePushFailure(id, updateData) {
+    const failure = this.pushFailures.get(id);
+    if (!failure) return null;
+    Object.assign(failure, updateData);
+    this._persistMap(this.pushFailures, PERSISTENT_FILES.pushFailures);
+    return failure;
+  }
+
+  getPendingPushFailures(carrierId) {
+    let failures = Array.from(this.pushFailures.values())
+      .filter(f => f.status === 'pending_retry');
+    if (carrierId) {
+      failures = failures.filter(f => f.carrierId === carrierId);
+    }
+    return failures.sort((a, b) => new Date(a.nextRetryAt) - new Date(b.nextRetryAt));
+  }
+
+  getPushFailuresByAlert(alertId) {
+    return Array.from(this.pushFailures.values())
+      .filter(f => f.alertId === alertId)
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  }
+
   reset() {
     this.vehicles.clear();
     this.telemetryHistory.clear();
@@ -212,11 +500,32 @@ class MemoryStore {
     this.alerts.clear();
     this.acknowledgments.clear();
     this.carriers.clear();
+    this.pushFailures.clear();
+    this.webhookConfigs.clear();
+
+    const files = Object.values(PERSISTENT_FILES);
+    for (const file of files) {
+      const filePath = path.join(DATA_DIR, file);
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    }
+
     this._initSeedData();
+    this._persistAll();
   }
 
   clearVehicleTelemetry(vehicleId) {
     this.telemetryHistory.delete(vehicleId);
+  }
+
+  disablePersistence() {
+    this._persistEnabled = false;
+  }
+
+  enablePersistence() {
+    this._persistEnabled = true;
+    this._persistAll();
   }
 }
 
